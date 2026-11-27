@@ -1,0 +1,11 @@
+# Generated Python packaging & build artifacts
+PKG-INFO
+*.egg-info/
+build/
+dist/
+*.so
+__pycache__/
+*.py[cod]
+
+# Rust / Cargo build outputs
+/target/
