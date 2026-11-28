@@ -14,7 +14,14 @@ static COMMENT_TYPE_DOC: &[u8] = b"\
 Comment(comment)\n\
 \n\
 Comment nodes contain information useful to a human reading an XML\n\
-document but are not generally intended for processing.\0";
+document but are not generally intended for processing.\n\
+\n\
+    >>> import nodetree\n\
+    >>> c = nodetree.Comment(' Template by Peter ')\n\
+    >>> c\n\
+    <!-- Template by Peter -->\n\
+    >>> str(c)\n\
+    '<!-- Template by Peter -->'\n\0";
 
 /// Opaque comment handle referencing a `NodeId` inside a shared `NodetreeDocInner`.
 pub struct NodetreeComment {

@@ -13,11 +13,43 @@ use crate::Document::{NodetreeDocInner, NodetreeStr};
 static PI_TYPE_DOC: &[u8] = b"\
 ProcessingInstruction(name[, content])\n\
 \n\
-Processing Instructions are node types which carry instructions\n\
-intended for XML applications.\0";
+Processing Instructions carry instructions intended for XML applications.\n\
+\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('target', 'content')\n\
+    >>> pi\n\
+    <?target content?>\n\
+    >>> nodetree.ProcessingInstruction('xml-stylesheet')\n\
+    <?xml-stylesheet?>\n\0";
 
-static PI_NAME_DOC: &[u8] = b"Processing instruction target name.\0";
-static PI_CONTENT_DOC: &[u8] = b"Processing instruction content.\0";
+static PI_NAME_DOC: &[u8] = b"\
+ProcessingInstruction.name\n\
+\n\
+Get or set the processing instruction's target name.\n\
+\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('foo', 'alpha')\n\
+    >>> pi.name\n\
+    'foo'\n\
+    >>> pi.name = 'bar'\n\
+    >>> pi\n\
+    <?bar alpha?>\n\0";
+
+static PI_CONTENT_DOC: &[u8] = b"\
+ProcessingInstruction.content\n\
+\n\
+Get, set, or delete the processing instruction's content.\n\
+\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('xml-stylesheet')\n\
+    >>> pi.content is None\n\
+    True\n\
+    >>> pi.content = 'href=\"style.xsl\"'\n\
+    >>> pi\n\
+    <?xml-stylesheet href=\"style.xsl\"?>\n\
+    >>> del pi.content\n\
+    >>> pi\n\
+    <?xml-stylesheet?>\n\0";
 
 /// Opaque processing instruction handle referencing a `NodeId` inside a shared `NodetreeDocInner`.
 pub struct NodetreePI {

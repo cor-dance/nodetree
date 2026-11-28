@@ -16,8 +16,116 @@ use exi::Step;
 static DOC_TYPE_DOC: &[u8] = b"\
 Document([xml_or_stream])\n\
 \n\
-Documents are XML/EXI streams which contain one root Element node and may\n\
-contain Comment, ProcessingInstruction, and other XML node types.\0";
+Documents are XML/EXI trees which contain one root Element node and may\n\
+contain Comment and ProcessingInstruction nodes.\n\
+\n\
+Parse an XML string:\n\
+\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- Start --><root folder=\"foo\"></root><!-- End -->')\n\
+    >>> len(d)\n\
+    3\n\
+    >>> d['folder']\n\
+    'foo'\n\
+    >>> d[1]\n\
+    <root folder=\"foo\"/>\n\
+\n\
+Parse from a file-like object:\n\
+\n\
+    >>> import io, nodetree\n\
+    >>> f = io.BytesIO(b'<config mode=\"fast\"><item>1</item></config>')\n\
+    >>> d = nodetree.Document(f)\n\
+    >>> d['mode']\n\
+    'fast'\n\
+    >>> d.root[0][0]\n\
+    '1'\n\
+\n\
+Stream incrementally from an asyncio.StreamReader:\n\
+\n\
+    >>> import asyncio, nodetree\n\
+    >>> async def demo():\n\
+    ...     reader = asyncio.StreamReader()\n\
+    ...     d = nodetree.Document(reader)\n\
+    ...     assert len(d) == 0\n\
+    ...     d.feed(b'<stream><msg id=\"1\">hi</msg>')\n\
+    ...     return len(d), d.root[0]['id']\n\
+    >>> asyncio.run(demo())\n\
+    (1, '1')\n\0";
+
+static DOC_APPEND_DOC: &[u8] = b"\
+Document.append(node)\n\
+\n\
+Append an Element, Comment, or ProcessingInstruction to the document.\n\
+\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document()\n\
+    >>> d.append(nodetree.Comment(' Before '))\n\
+    >>> d.append(nodetree.Element('library'))\n\
+    >>> d.append(nodetree.Comment(' After '))\n\
+    >>> d\n\
+    <!-- Before --><library/><!-- After -->\n\
+    >>> d.append('text')\n\
+    Traceback (most recent call last):\n\
+        ...\n\
+    TypeError: Text nodes can only be added to an Element node.\n\
+    >>> d.append(nodetree.Element('extra'))\n\
+    Traceback (most recent call last):\n\
+        ...\n\
+    ValueError: Document already contains a root Element\n\0";
+
+static DOC_FEED_DOC: &[u8] = b"\
+Document.feed([chunk])\n\
+\n\
+Feed a bytes/str chunk into a streaming Document, or None/empty for EOF.\n\
+Returns True when the document stream is complete, False if more input is needed.\n\
+\n\
+    >>> import asyncio, nodetree\n\
+    >>> async def feed_demo():\n\
+    ...     d = nodetree.Document(asyncio.StreamReader())\n\
+    ...     done1 = d.feed(b'<!-- head --><root>')\n\
+    ...     n1 = len(d)\n\
+    ...     done2 = d.feed(b'</root>')\n\
+    ...     done3 = d.feed()\n\
+    ...     return done1, n1, done2, done3, len(d)\n\
+    >>> asyncio.run(feed_demo())\n\
+    (False, 2, False, True, 2)\n\
+    >>> d = nodetree.Document('<a/>')\n\
+    >>> d.feed()\n\
+    True\n\0";
+
+static DOC_POP_DOC: &[u8] = b"\
+Document.pop([index=-1])\n\
+\n\
+Remove and return a child node by index.\n\
+\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- a --><root/><!-- b -->')\n\
+    >>> d.pop(0)\n\
+    <!-- a -->\n\
+    >>> d.pop()\n\
+    <!-- b -->\n\
+    >>> len(d)\n\
+    1\n\
+    >>> nodetree.Document().pop()\n\
+    Traceback (most recent call last):\n\
+        ...\n\
+    IndexError: pop from empty Document\n\0";
+
+static DOC_ROOT_DOC: &[u8] = b"\
+Document.root\n\
+\n\
+Get, replace, or delete the document's root Element.\n\
+\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- start --><catalog/>')\n\
+    >>> d.root\n\
+    <catalog/>\n\
+    >>> d.root = nodetree.Element('library')\n\
+    >>> d\n\
+    <!-- start --><library/>\n\
+    >>> del d.root\n\
+    >>> d.root is None\n\
+    True\n\0";
 
 /// Heap-allocated UTF-8 string returned across the C FFI boundary.
 #[repr(C)]
@@ -250,6 +358,30 @@ pub struct NodetreeDoc(pub(crate) Rc<RefCell<NodetreeDocInner>>);
 #[no_mangle]
 pub extern "C" fn nodetree_doc_doc() -> *const c_char {
     DOC_TYPE_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Document.append` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_doc_append_doc() -> *const c_char {
+    DOC_APPEND_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Document.feed` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_doc_feed_doc() -> *const c_char {
+    DOC_FEED_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Document.pop` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_doc_pop_doc() -> *const c_char {
+    DOC_POP_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Document.root` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_doc_root_doc() -> *const c_char {
+    DOC_ROOT_DOC.as_ptr().cast::<c_char>()
 }
 
 /// Allocates an empty `NodetreeDoc`. Returns null on allocation failure.

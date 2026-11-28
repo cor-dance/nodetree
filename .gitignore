@@ -6,6 +6,7 @@ dist/
 *.so
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
 # Rust / Cargo build outputs
 /target/

@@ -2,7 +2,17 @@ use core::ffi::c_char;
 
 static VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
-static DOC: &[u8] = b"nodetree provides a clean, modern API for working with XML and EXI in Python.\0";
+static DOC: &[u8] = b"\
+nodetree provides a clean, modern API for working with XML and EXI in Python.\n\
+\n\
+    >>> import nodetree\n\
+    >>> doc = nodetree.Document('<article><p>Hello <b>World</b></p></article>')\n\
+    >>> doc.root[0][1]\n\
+    <b>World</b>\n\
+    >>> e = nodetree.Element('item')\n\
+    >>> e['id'] = '42'\n\
+    >>> e\n\
+    <item id=\"42\"/>\n\0";
 
 static CREDITS: &[u8] = b"\
 Copyright (C) 2010-2026 Arc Riley\n\

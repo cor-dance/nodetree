@@ -15,9 +15,66 @@ static ELEM_TYPE_DOC: &[u8] = b"\
 Element(name)\n\
 \n\
 Objects of this type represent an XML element containing zero or more\n\
-child nodes which can be managed like a Python list.\0";
+child nodes (indexed by int) and attributes (indexed by str).\n\
+\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
+    >>> e['bar'] = 'foobar'\n\
+    >>> e\n\
+    <foo bar=\"foobar\"/>\n\
+    >>> e.append('hello ')\n\
+    >>> e.append(nodetree.Element('baz'))\n\
+    >>> e[0]\n\
+    'hello '\n\
+    >>> e[1]\n\
+    <baz/>\n\0";
 
-static ELEM_NAME_DOC: &[u8] = b"Element tag name.\0";
+static ELEM_NAME_DOC: &[u8] = b"\
+Element.name\n\
+\n\
+Get or set the element's tag name.\n\
+\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
+    >>> e.name\n\
+    'foo'\n\
+    >>> e.name = 'bar'\n\
+    >>> e\n\
+    <bar/>\n\0";
+
+static ELEM_APPEND_DOC: &[u8] = b"\
+Element.append(node)\n\
+\n\
+Append a text string, Element, Comment, or ProcessingInstruction child.\n\
+\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
+    >>> e.append(nodetree.Comment(' start '))\n\
+    >>> e.append('value')\n\
+    >>> e\n\
+    <foo><!-- start -->value</foo>\n\
+    >>> e.append(123)\n\
+    Traceback (most recent call last):\n\
+        ...\n\
+    TypeError: Unsupported XML type\n\0";
+
+static ELEM_POP_DOC: &[u8] = b"\
+Element.pop([index=-1])\n\
+\n\
+Remove and return a child node by index.\n\
+\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
+    >>> e.append('a')\n\
+    >>> e.append(nodetree.Element('b'))\n\
+    >>> e.pop(0)\n\
+    'a'\n\
+    >>> e.pop()\n\
+    <b/>\n\
+    >>> e.pop()\n\
+    Traceback (most recent call last):\n\
+        ...\n\
+    IndexError: pop from empty Element\n\0";
 
 /// Opaque element handle referencing a `NodeId` inside a shared `NodetreeDocInner`.
 pub struct NodetreeElement {
@@ -35,6 +92,18 @@ pub extern "C" fn nodetree_elem_doc() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn nodetree_elem_name_doc() -> *const c_char {
     ELEM_NAME_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Element.append` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_elem_append_doc() -> *const c_char {
+    ELEM_APPEND_DOC.as_ptr().cast::<c_char>()
+}
+
+/// Returns a null-terminated pointer to the `Element.pop` docstring.
+#[no_mangle]
+pub extern "C" fn nodetree_elem_pop_doc() -> *const c_char {
+    ELEM_POP_DOC.as_ptr().cast::<c_char>()
 }
 
 /// Allocates a standalone `NodetreeElement` with the given UTF-8 tag name.

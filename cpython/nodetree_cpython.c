@@ -146,13 +146,43 @@ static PyObject *Document_new(PyTypeObject *type, PyObject *args, PyObject *kwds
     }
 
     if (PyObject_HasAttrString(arg, "read")) {
-        self->doc = nodetree_doc_new_stream();
+        if (PyObject_HasAttrString(arg, "at_eof")) {
+            self->doc = nodetree_doc_new_stream();
+            if (self->doc == NULL) {
+                Py_DECREF(self);
+                return PyErr_NoMemory();
+            }
+            Py_INCREF(arg);
+            self->stream = arg;
+            return (PyObject *)self;
+        }
+
+        PyObject *content = PyObject_CallMethod(arg, "read", NULL);
+        if (content == NULL) {
+            Py_DECREF(self);
+            return NULL;
+        }
+        const char *buf = NULL;
+        Py_ssize_t buf_len = 0;
+        int read_rc = extract_utf8(content, &buf, &buf_len);
+        if (read_rc < 0) {
+            Py_DECREF(content);
+            Py_DECREF(self);
+            return NULL;
+        }
+        if (read_rc > 0) {
+            Py_DECREF(content);
+            Py_DECREF(self);
+            PyErr_SetString(PyExc_TypeError, "stream.read() must return str or bytes");
+            return NULL;
+        }
+        self->doc = nodetree_doc_parse_xml((const uint8_t *)buf, (size_t)buf_len);
+        Py_DECREF(content);
         if (self->doc == NULL) {
             Py_DECREF(self);
-            return PyErr_NoMemory();
+            PyErr_SetString(PyExc_ValueError, "failed to parse XML document");
+            return NULL;
         }
-        Py_INCREF(arg);
-        self->stream = arg;
         return (PyObject *)self;
     }
 
@@ -989,11 +1019,17 @@ static struct PyModuleDef nodetree_module = {
 
 PyMODINIT_FUNC PyInit_nodetree(void) {
     nodetree_Document_Type.tp_doc = nodetree_doc_doc();
+    Document_methods[0].ml_doc = nodetree_doc_append_doc();
+    Document_methods[1].ml_doc = nodetree_doc_feed_doc();
+    Document_methods[2].ml_doc = nodetree_doc_pop_doc();
+    Document_getset[0].doc = nodetree_doc_root_doc();
     if (PyType_Ready(&nodetree_Document_Type) < 0) {
         return NULL;
     }
 
     nodetree_Element_Type.tp_doc = nodetree_elem_doc();
+    Element_methods[0].ml_doc = nodetree_elem_append_doc();
+    Element_methods[1].ml_doc = nodetree_elem_pop_doc();
     Element_getset[0].doc = nodetree_elem_name_doc();
     if (PyType_Ready(&nodetree_Element_Type) < 0) {
         return NULL;

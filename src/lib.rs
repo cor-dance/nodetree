@@ -21,17 +21,19 @@ pub use Comment::{
     NodetreeComment,
 };
 pub use Document::{
-    nodetree_doc_attr_del, nodetree_doc_attr_get, nodetree_doc_attr_has, nodetree_doc_attr_set,
-    nodetree_doc_doc, nodetree_doc_end_input, nodetree_doc_feed, nodetree_doc_free,
-    nodetree_doc_has_root, nodetree_doc_is_streaming, nodetree_doc_len, nodetree_doc_new,
-    nodetree_doc_new_stream, nodetree_doc_parse_xml, nodetree_doc_to_xml, nodetree_str_free,
+    nodetree_doc_append_doc, nodetree_doc_attr_del, nodetree_doc_attr_get, nodetree_doc_attr_has,
+    nodetree_doc_attr_set, nodetree_doc_doc, nodetree_doc_end_input, nodetree_doc_feed,
+    nodetree_doc_feed_doc, nodetree_doc_free, nodetree_doc_has_root, nodetree_doc_is_streaming,
+    nodetree_doc_len, nodetree_doc_new, nodetree_doc_new_stream, nodetree_doc_parse_xml,
+    nodetree_doc_pop_doc, nodetree_doc_root_doc, nodetree_doc_to_xml, nodetree_str_free,
     NodetreeDoc, NodetreeStr,
 };
 pub use Element::{
-    nodetree_elem_append_elem, nodetree_elem_append_text, nodetree_elem_attr_del,
-    nodetree_elem_attr_get, nodetree_elem_attr_has, nodetree_elem_attr_set, nodetree_elem_doc,
-    nodetree_elem_free, nodetree_elem_len, nodetree_elem_name_doc, nodetree_elem_name_get,
-    nodetree_elem_name_set, nodetree_elem_new, nodetree_elem_to_xml, NodetreeElement,
+    nodetree_elem_append_doc, nodetree_elem_append_elem, nodetree_elem_append_text,
+    nodetree_elem_attr_del, nodetree_elem_attr_get, nodetree_elem_attr_has, nodetree_elem_attr_set,
+    nodetree_elem_doc, nodetree_elem_free, nodetree_elem_len, nodetree_elem_name_doc,
+    nodetree_elem_name_get, nodetree_elem_name_set, nodetree_elem_new, nodetree_elem_pop_doc,
+    nodetree_elem_to_xml, NodetreeElement,
 };
 pub use ProcessingInstruction::{
     nodetree_pi_content_doc, nodetree_pi_content_get, nodetree_pi_content_set, nodetree_pi_doc,

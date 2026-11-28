@@ -58,6 +58,10 @@ const char *nodetree_credits(void);
  * Document FFI
  */
 const char *nodetree_doc_doc(void);
+const char *nodetree_doc_append_doc(void);
+const char *nodetree_doc_feed_doc(void);
+const char *nodetree_doc_pop_doc(void);
+const char *nodetree_doc_root_doc(void);
 NodetreeDoc *nodetree_doc_new(void);
 NodetreeDoc *nodetree_doc_new_stream(void);
 int32_t nodetree_doc_feed(NodetreeDoc *doc, const uint8_t *ptr, size_t len);
@@ -91,6 +95,8 @@ bool nodetree_doc_has_elem(const NodetreeDoc *doc, const NodetreeElement *elem);
  */
 const char *nodetree_elem_doc(void);
 const char *nodetree_elem_name_doc(void);
+const char *nodetree_elem_append_doc(void);
+const char *nodetree_elem_pop_doc(void);
 NodetreeElement *nodetree_elem_new(const uint8_t *ptr, size_t len);
 void nodetree_elem_free(NodetreeElement *elem);
 NodetreeStr nodetree_elem_to_xml(const NodetreeElement *elem);
