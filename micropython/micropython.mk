@@ -1,0 +1,5 @@
+NODETREE_MOD_DIR := $(USERMOD_DIR)
+
+SRC_USERMOD_C += $(NODETREE_MOD_DIR)/nodetree_mpy.c
+CFLAGS_USERMOD += -I$(NODETREE_MOD_DIR)/../include
+LDFLAGS_USERMOD += $(NODETREE_MOD_DIR)/../target/$(CARGO_TARGET)/release/libnodetree.a

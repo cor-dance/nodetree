@@ -1,0 +1,5 @@
+include Cargo.toml Cargo.lock build.rs README.md LICENSE.md
+recursive-include include *.h
+recursive-include src *.rs
+recursive-include cpython *.c
+recursive-include micropython *.c *.mk *.cmake

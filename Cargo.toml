@@ -1,0 +1,17 @@
+[package]
+name = "nodetree"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Pythonic XML and EXI Data Binding Package"
+
+[lib]
+name = "nodetree"
+crate-type = ["staticlib"]
+
+[features]
+default = ["std"]
+std = ["exi/std"]
+
+[dependencies]
+exi = { version = "1.0", default-features = false }
