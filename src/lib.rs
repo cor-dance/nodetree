@@ -1,19 +1,55 @@
 #![no_std]
 
+extern crate alloc;
+
 #[cfg(feature = "std")]
 extern crate std;
 
-use core::ffi::c_char;
+#[allow(non_snake_case)]
+mod Comment;
+#[allow(non_snake_case)]
+mod Document;
+#[allow(non_snake_case)]
+mod Element;
+#[allow(non_snake_case)]
+mod ProcessingInstruction;
+mod __init__;
+mod node;
+
+pub use Comment::{
+    nodetree_comment_doc, nodetree_comment_free, nodetree_comment_new, nodetree_comment_to_xml,
+    NodetreeComment,
+};
+pub use Document::{
+    nodetree_doc_attr_del, nodetree_doc_attr_get, nodetree_doc_attr_has, nodetree_doc_attr_set,
+    nodetree_doc_doc, nodetree_doc_end_input, nodetree_doc_feed, nodetree_doc_free,
+    nodetree_doc_has_root, nodetree_doc_is_streaming, nodetree_doc_len, nodetree_doc_new,
+    nodetree_doc_new_stream, nodetree_doc_parse_xml, nodetree_doc_to_xml, nodetree_str_free,
+    NodetreeDoc, NodetreeStr,
+};
+pub use Element::{
+    nodetree_elem_append_elem, nodetree_elem_append_text, nodetree_elem_attr_del,
+    nodetree_elem_attr_get, nodetree_elem_attr_has, nodetree_elem_attr_set, nodetree_elem_doc,
+    nodetree_elem_free, nodetree_elem_len, nodetree_elem_name_doc, nodetree_elem_name_get,
+    nodetree_elem_name_set, nodetree_elem_new, nodetree_elem_to_xml, NodetreeElement,
+};
+pub use ProcessingInstruction::{
+    nodetree_pi_content_doc, nodetree_pi_content_get, nodetree_pi_content_set, nodetree_pi_doc,
+    nodetree_pi_free, nodetree_pi_name_doc, nodetree_pi_name_get, nodetree_pi_name_set,
+    nodetree_pi_new, nodetree_pi_to_xml, NodetreePI,
+};
+pub use __init__::{nodetree_credits, nodetree_doc, nodetree_version};
+pub use node::{
+    nodetree_doc_append_comment, nodetree_doc_append_elem, nodetree_doc_append_pi,
+    nodetree_doc_child_del, nodetree_doc_child_get, nodetree_doc_child_set_comment,
+    nodetree_doc_child_set_elem, nodetree_doc_child_set_pi, nodetree_doc_has_elem,
+    nodetree_doc_pop, nodetree_doc_root_get, nodetree_doc_root_set, nodetree_elem_append_comment,
+    nodetree_elem_append_pi, nodetree_elem_child_del, nodetree_elem_child_get,
+    nodetree_elem_child_set_comment, nodetree_elem_child_set_elem, nodetree_elem_child_set_pi,
+    nodetree_elem_child_set_text, nodetree_elem_pop, NodetreeChild, NodetreeNodeKind,
+};
 
 include!(concat!(env!("OUT_DIR"), "/compiled_schemas.rs"));
-
-static VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
-
-/// Returns a null-terminated pointer to the static nodetree version string.
-#[no_mangle]
-pub extern "C" fn nodetree_version() -> *const c_char {
-    VERSION.as_ptr().cast::<c_char>()
-}
 
 #[cfg(all(not(feature = "std"), not(test)))]
 #[panic_handler]
