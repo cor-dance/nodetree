@@ -14,4 +14,4 @@ default = ["std"]
 std = ["exi/std"]
 
 [dependencies]
-exi = { git = "https://github.com/arcriley/exi", default-features = false, features = ["dom", "xml"] }
+exi = { git = "https://github.com/arcriley/exi", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
