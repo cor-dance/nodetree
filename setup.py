@@ -17,6 +17,22 @@ class BuildRustAndCPythonExt(build_ext):
 
         # Forwards NODETREE_EXIG_PATH and other env vars automatically to build.rs
         subprocess.run(cargo_cmd, check=True)
+
+        # setuptools only checks C source mtimes, so force relink when libnodetree.a
+        # is newer than the compiled extension.
+        staticlib = Path(
+            f"target/{target}/release/libnodetree.a"
+            if target
+            else "target/release/libnodetree.a"
+        )
+        if staticlib.exists():
+            lib_mtime = staticlib.stat().st_mtime
+            for ext in self.extensions:
+                ext_path = Path(self.get_ext_fullpath(ext.name))
+                if not ext_path.exists() or lib_mtime > ext_path.stat().st_mtime:
+                    self.force = True
+                    break
+
         super().run()
 
 
@@ -32,6 +48,7 @@ if __name__ == "__main__":
     libraries = ["pthread", "dl", "m"] if os.name == "posix" else []
 
     setup(
+        packages=[],
         ext_modules=[
             Extension(
                 name="nodetree",
