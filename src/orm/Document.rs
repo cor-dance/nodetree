@@ -978,21 +978,9 @@ unsafe extern "C" fn doc_root_set_cb(
 }
 
 static METHODS: &[NodetreeMethodDef] = &[
-    NodetreeMethodDef {
-        name: b"append\0".as_ptr().cast::<c_char>(),
-        doc: DOC_APPEND_DOC.as_ptr().cast::<c_char>(),
-        func: Some(doc_append_cb),
-    },
-    NodetreeMethodDef {
-        name: b"feed\0".as_ptr().cast::<c_char>(),
-        doc: DOC_FEED_DOC.as_ptr().cast::<c_char>(),
-        func: Some(doc_feed_cb),
-    },
-    NodetreeMethodDef {
-        name: b"pop\0".as_ptr().cast::<c_char>(),
-        doc: DOC_POP_DOC.as_ptr().cast::<c_char>(),
-        func: Some(doc_pop_cb),
-    },
+    NodetreeMethodDef::new(b"append\0", DOC_APPEND_DOC, doc_append_cb),
+    NodetreeMethodDef::new(b"feed\0", DOC_FEED_DOC, doc_feed_cb),
+    NodetreeMethodDef::new(b"pop\0", DOC_POP_DOC, doc_pop_cb),
     NodetreeMethodDef::SENTINEL,
 ];
 
@@ -1021,4 +1009,9 @@ pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     setitem_fn: Some(doc_setitem_cb),
     methods: METHODS.as_ptr(),
     props: PROPS.as_ptr(),
+    base_type: ptr::null(),
+    is_exception: false,
+    basetype: false,
+    init_fn: None,
+    new_kw_names: ptr::null(),
 };

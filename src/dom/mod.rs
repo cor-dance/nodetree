@@ -1,6 +1,8 @@
 use core::ffi::c_char;
 
-use crate::ffi::{NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr};
+use crate::ffi::{
+    NodetreeConstDef, NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr,
+};
 
 static DOM_DOC: &[u8] = b"\
 Layer 2 document tree interface (DOM) for XML and EXI.\n\
@@ -12,6 +14,7 @@ Layer 2 document tree interface (DOM) for XML and EXI.\n\
 static METHODS: &[NodetreeMethodDef] = &[NodetreeMethodDef::SENTINEL];
 static TYPES: &[NodetreeTypePtr] = &[NodetreeTypePtr::NULL];
 static SUBMODULES: &[NodetreeModulePtr] = &[NodetreeModulePtr::NULL];
+static CONSTANTS: &[NodetreeConstDef] = &[NodetreeConstDef::SENTINEL];
 
 /// Descriptor for the `nodetree.dom` submodule.
 pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
@@ -21,6 +24,7 @@ pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),
     submodules: SUBMODULES.as_ptr(),
+    constants: CONSTANTS.as_ptr(),
 };
 
 /// Returns a null-terminated pointer to the static nodetree.dom module docstring.

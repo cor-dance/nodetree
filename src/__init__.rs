@@ -1,7 +1,9 @@
 use core::ffi::c_char;
 
 pub use crate::dom::nodetree_dom_doc;
-use crate::ffi::{NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr};
+use crate::ffi::{
+    NodetreeConstDef, NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr,
+};
 pub use crate::orm::nodetree_orm_doc;
 pub use crate::sax::nodetree_sax_doc;
 
@@ -66,6 +68,7 @@ static SUBMODULES: &[NodetreeModulePtr] = &[
     NodetreeModulePtr(&crate::orm::MODULE),
     NodetreeModulePtr::NULL,
 ];
+static CONSTANTS: &[NodetreeConstDef] = &[NodetreeConstDef::SENTINEL];
 
 /// Root `nodetree` module descriptor.
 pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
@@ -75,6 +78,7 @@ pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),
     submodules: SUBMODULES.as_ptr(),
+    constants: CONSTANTS.as_ptr(),
 };
 
 /// Returns the root `nodetree` module descriptor.

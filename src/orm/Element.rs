@@ -605,16 +605,8 @@ unsafe extern "C" fn elem_name_set_cb(
 }
 
 static METHODS: &[NodetreeMethodDef] = &[
-    NodetreeMethodDef {
-        name: b"append\0".as_ptr().cast::<c_char>(),
-        doc: ELEM_APPEND_DOC.as_ptr().cast::<c_char>(),
-        func: Some(elem_append_cb),
-    },
-    NodetreeMethodDef {
-        name: b"pop\0".as_ptr().cast::<c_char>(),
-        doc: ELEM_POP_DOC.as_ptr().cast::<c_char>(),
-        func: Some(elem_pop_cb),
-    },
+    NodetreeMethodDef::new(b"append\0", ELEM_APPEND_DOC, elem_append_cb),
+    NodetreeMethodDef::new(b"pop\0", ELEM_POP_DOC, elem_pop_cb),
     NodetreeMethodDef::SENTINEL,
 ];
 
@@ -643,4 +635,9 @@ pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     setitem_fn: Some(elem_setitem_cb),
     methods: METHODS.as_ptr(),
     props: PROPS.as_ptr(),
+    base_type: ptr::null(),
+    is_exception: false,
+    basetype: false,
+    init_fn: None,
+    new_kw_names: ptr::null(),
 };

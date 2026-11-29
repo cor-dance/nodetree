@@ -1,6 +1,8 @@
 use core::ffi::c_char;
 
-use crate::ffi::{NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr};
+use crate::ffi::{
+    NodetreeConstDef, NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr,
+};
 
 #[allow(non_snake_case)]
 pub mod Comment;
@@ -75,6 +77,7 @@ static TYPES: &[NodetreeTypePtr] = &[
     NodetreeTypePtr::NULL,
 ];
 static SUBMODULES: &[NodetreeModulePtr] = &[NodetreeModulePtr::NULL];
+static CONSTANTS: &[NodetreeConstDef] = &[NodetreeConstDef::SENTINEL];
 
 /// Descriptor for the `nodetree.orm` submodule.
 pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
@@ -84,4 +87,5 @@ pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),
     submodules: SUBMODULES.as_ptr(),
+    constants: CONSTANTS.as_ptr(),
 };

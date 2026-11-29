@@ -161,7 +161,13 @@ typedef enum {
     NODETREE_ERR_KEY = -3,
     NODETREE_ERR_INDEX = -4,
     NODETREE_ERR_MEMORY = -5,
-    NODETREE_ERR_RUNTIME = -6
+    NODETREE_ERR_RUNTIME = -6,
+    NODETREE_ERR_ATTR = -7,
+    NODETREE_ERR_PY = -8,
+    NODETREE_ERR_SAX = -9,
+    NODETREE_ERR_SAX_NOT_RECOGNIZED = -10,
+    NODETREE_ERR_SAX_NOT_SUPPORTED = -11,
+    NODETREE_ERR_SAX_READER_NOT_AVAILABLE = -12
 } NodetreeErr;
 
 typedef enum {
@@ -171,7 +177,9 @@ typedef enum {
     NODETREE_VAL_STR = 3,
     NODETREE_VAL_BYTES = 4,
     NODETREE_VAL_OBJ = 5,
-    NODETREE_VAL_STREAM = 6
+    NODETREE_VAL_STREAM = 6,
+    NODETREE_VAL_PYOBJ = 7,
+    NODETREE_VAL_UNSET = 8
 } NodetreeValTag;
 
 typedef struct NodetreeTypeDef NodetreeTypeDef;
@@ -207,6 +215,7 @@ typedef struct {
     const char *name;
     const char *doc;
     NodetreeMethodFn func;
+    const char *const *kw_names;
 } NodetreeMethodDef;
 
 typedef struct {
@@ -215,6 +224,11 @@ typedef struct {
     NodetreeGetPropFn get;
     NodetreeSetPropFn set;
 } NodetreePropDef;
+
+typedef struct {
+    const char *name;
+    NodetreeVal val;
+} NodetreeConstDef;
 
 struct NodetreeTypeDef {
     const char *name;
@@ -230,6 +244,11 @@ struct NodetreeTypeDef {
     NodetreeSetItemFn setitem_fn;
     const NodetreeMethodDef *methods;
     const NodetreePropDef *props;
+    const NodetreeTypeDef *base_type;
+    bool is_exception;
+    bool basetype;
+    NodetreeMethodFn init_fn;
+    const char *const *new_kw_names;
 };
 
 struct NodetreeModuleDef {
@@ -239,7 +258,32 @@ struct NodetreeModuleDef {
     const NodetreeMethodDef *methods;
     const NodetreeTypeDef *const *types;
     const NodetreeModuleDef *const *submodules;
+    const NodetreeConstDef *constants;
 };
+
+typedef bool (*NodetreeDictIterFn)(void *ctx, const NodetreeVal *key, const NodetreeVal *val);
+
+typedef struct {
+    void *(*incref)(void *obj);
+    void (*decref)(void *obj);
+    NodetreeResult (*call_method)(void *obj, const char *name, size_t argc, const NodetreeVal *argv);
+    NodetreeResult (*call_obj)(void *obj, size_t argc, const NodetreeVal *argv);
+    bool (*has_attr)(void *obj, const char *name);
+    NodetreeResult (*get_attr)(void *obj, const char *name);
+    NodetreeResult (*set_attr)(void *obj, const char *name, const NodetreeVal *val);
+    NodetreeResult (*new_dict)(void);
+    NodetreeResult (*dict_set)(void *dict, const NodetreeVal *key, const NodetreeVal *val);
+    NodetreeResult (*dict_foreach)(void *dict, NodetreeDictIterFn cb, void *ctx);
+    NodetreeResult (*new_tuple2)(const NodetreeVal *a, const NodetreeVal *b);
+    bool (*tuple2_parts)(void *obj, NodetreeVal *a, NodetreeVal *b);
+    bool (*is_instance)(void *obj, const NodetreeTypeDef *type_def);
+    NodetreeResult (*get_stdout)(void);
+    NodetreeResult (*raise_obj)(void *obj);
+    NodetreeResult (*new_exception)(const NodetreeTypeDef *type_def, size_t argc, const NodetreeVal *argv);
+    bool (*as_bytes)(void *obj, NodetreeVal *out);
+} NodetreeHostOps;
+
+void nodetree_register_host_ops(const NodetreeHostOps *ops);
 
 /**
  * Returns the root `nodetree` module descriptor.

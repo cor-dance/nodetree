@@ -341,4 +341,9 @@ pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     setitem_fn: None,
     methods: METHODS.as_ptr(),
     props: PROPS.as_ptr(),
+    base_type: ptr::null(),
+    is_exception: false,
+    basetype: false,
+    init_fn: None,
+    new_kw_names: ptr::null(),
 };
