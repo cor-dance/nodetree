@@ -55,6 +55,13 @@ const char *nodetree_doc(void);
 const char *nodetree_credits(void);
 
 /**
+ * Returns null-terminated pointers to the submodule docstrings.
+ */
+const char *nodetree_sax_doc(void);
+const char *nodetree_dom_doc(void);
+const char *nodetree_orm_doc(void);
+
+/**
  * Document FFI
  */
 const char *nodetree_doc_doc(void);
@@ -143,6 +150,101 @@ NodetreeStr nodetree_pi_name_get(const NodetreePI *pi);
 bool nodetree_pi_name_set(NodetreePI *pi, const uint8_t *ptr, size_t len);
 NodetreeStr nodetree_pi_content_get(const NodetreePI *pi);
 bool nodetree_pi_content_set(NodetreePI *pi, const uint8_t *ptr, size_t len);
+
+/**
+ * Table-driven descriptor ABI
+ */
+typedef enum {
+    NODETREE_OK = 0,
+    NODETREE_ERR_TYPE = -1,
+    NODETREE_ERR_VALUE = -2,
+    NODETREE_ERR_KEY = -3,
+    NODETREE_ERR_INDEX = -4,
+    NODETREE_ERR_MEMORY = -5,
+    NODETREE_ERR_RUNTIME = -6
+} NodetreeErr;
+
+typedef enum {
+    NODETREE_VAL_NONE = 0,
+    NODETREE_VAL_BOOL = 1,
+    NODETREE_VAL_INT = 2,
+    NODETREE_VAL_STR = 3,
+    NODETREE_VAL_BYTES = 4,
+    NODETREE_VAL_OBJ = 5,
+    NODETREE_VAL_STREAM = 6
+} NodetreeValTag;
+
+typedef struct NodetreeTypeDef NodetreeTypeDef;
+typedef struct NodetreeModuleDef NodetreeModuleDef;
+
+typedef struct {
+    NodetreeValTag tag;
+    ptrdiff_t int_val;
+    void *ptr;
+    size_t len;
+    size_t cap;
+    const NodetreeTypeDef *type_def;
+} NodetreeVal;
+
+typedef struct {
+    NodetreeErr err;
+    const char *msg;
+    NodetreeVal val;
+} NodetreeResult;
+
+typedef NodetreeResult (*NodetreeNewFn)(size_t argc, const NodetreeVal *argv);
+typedef void (*NodetreeFreeFn)(void *handle);
+typedef NodetreeResult (*NodetreeStrFn)(const void *handle);
+typedef ptrdiff_t (*NodetreeLenFn)(const void *handle);
+typedef NodetreeResult (*NodetreeContainsFn)(const void *handle, const NodetreeVal *key);
+typedef NodetreeResult (*NodetreeGetItemFn)(const void *handle, const NodetreeVal *key);
+typedef NodetreeResult (*NodetreeSetItemFn)(void *handle, const NodetreeVal *key, const NodetreeVal *val);
+typedef NodetreeResult (*NodetreeMethodFn)(void *handle, size_t argc, const NodetreeVal *argv);
+typedef NodetreeResult (*NodetreeGetPropFn)(const void *handle);
+typedef NodetreeResult (*NodetreeSetPropFn)(void *handle, const NodetreeVal *val);
+
+typedef struct {
+    const char *name;
+    const char *doc;
+    NodetreeMethodFn func;
+} NodetreeMethodDef;
+
+typedef struct {
+    const char *name;
+    const char *doc;
+    NodetreeGetPropFn get;
+    NodetreeSetPropFn set;
+} NodetreePropDef;
+
+struct NodetreeTypeDef {
+    const char *name;
+    const char *full_name;
+    const char *doc;
+    bool accepts_stream;
+    NodetreeNewFn new_fn;
+    NodetreeFreeFn free_fn;
+    NodetreeStrFn str_fn;
+    NodetreeLenFn len_fn;
+    NodetreeContainsFn contains_fn;
+    NodetreeGetItemFn getitem_fn;
+    NodetreeSetItemFn setitem_fn;
+    const NodetreeMethodDef *methods;
+    const NodetreePropDef *props;
+};
+
+struct NodetreeModuleDef {
+    const char *name;
+    const char *full_name;
+    const char *doc;
+    const NodetreeMethodDef *methods;
+    const NodetreeTypeDef *const *types;
+    const NodetreeModuleDef *const *submodules;
+};
+
+/**
+ * Returns the root `nodetree` module descriptor.
+ */
+const NodetreeModuleDef *nodetree_root_module(void);
 
 #ifdef __cplusplus
 }

@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use core::cell::RefCell;
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
 use core::ptr;
 use core::slice;
@@ -13,6 +13,21 @@ use exi::strings::{GlobalConfig, GlobalStrings};
 use exi::xml::{PrefixPolicy, XmlConfig, XmlReader, XmlWriter, XmlWriterConfig};
 use exi::Step;
 
+use crate::ffi::{
+    NodetreeErr, NodetreeMethodDef, NodetreePropDef, NodetreeResult, NodetreeTypeDef, NodetreeVal,
+    NodetreeValTag,
+};
+
+use super::Comment::NodetreeComment;
+use super::Element::NodetreeElement;
+use super::ProcessingInstruction::NodetreePI;
+use super::node::{
+    child_to_result, nodetree_doc_append_comment, nodetree_doc_append_elem, nodetree_doc_append_pi,
+    nodetree_doc_child_del, nodetree_doc_child_get, nodetree_doc_child_set_comment,
+    nodetree_doc_child_set_elem, nodetree_doc_child_set_pi, nodetree_doc_has_elem,
+    nodetree_doc_pop, nodetree_doc_root_get, nodetree_doc_root_set,
+};
+
 static DOC_TYPE_DOC: &[u8] = b"\
 Document([xml_or_stream])\n\
 \n\
@@ -21,8 +36,8 @@ contain Comment and ProcessingInstruction nodes.\n\
 \n\
 Parse an XML string:\n\
 \n\
-    >>> import nodetree\n\
-    >>> d = nodetree.Document('<!-- Start --><root folder=\"foo\"></root><!-- End -->')\n\
+    >>> import nodetree.orm\n\
+    >>> d = nodetree.orm.Document('<!-- Start --><root folder=\"foo\"></root><!-- End -->')\n\
     >>> len(d)\n\
     3\n\
     >>> d['folder']\n\
@@ -32,9 +47,9 @@ Parse an XML string:\n\
 \n\
 Parse from a file-like object:\n\
 \n\
-    >>> import io, nodetree\n\
+    >>> import io, nodetree.orm\n\
     >>> f = io.BytesIO(b'<config mode=\"fast\"><item>1</item></config>')\n\
-    >>> d = nodetree.Document(f)\n\
+    >>> d = nodetree.orm.Document(f)\n\
     >>> d['mode']\n\
     'fast'\n\
     >>> d.root[0][0]\n\
@@ -42,10 +57,10 @@ Parse from a file-like object:\n\
 \n\
 Stream incrementally from an asyncio.StreamReader:\n\
 \n\
-    >>> import asyncio, nodetree\n\
+    >>> import asyncio, nodetree.orm\n\
     >>> async def demo():\n\
     ...     reader = asyncio.StreamReader()\n\
-    ...     d = nodetree.Document(reader)\n\
+    ...     d = nodetree.orm.Document(reader)\n\
     ...     assert len(d) == 0\n\
     ...     d.feed(b'<stream><msg id=\"1\">hi</msg>')\n\
     ...     return len(d), d.root[0]['id']\n\
@@ -57,18 +72,18 @@ Document.append(node)\n\
 \n\
 Append an Element, Comment, or ProcessingInstruction to the document.\n\
 \n\
-    >>> import nodetree\n\
-    >>> d = nodetree.Document()\n\
-    >>> d.append(nodetree.Comment(' Before '))\n\
-    >>> d.append(nodetree.Element('library'))\n\
-    >>> d.append(nodetree.Comment(' After '))\n\
+    >>> import nodetree.orm\n\
+    >>> d = nodetree.orm.Document()\n\
+    >>> d.append(nodetree.orm.Comment(' Before '))\n\
+    >>> d.append(nodetree.orm.Element('library'))\n\
+    >>> d.append(nodetree.orm.Comment(' After '))\n\
     >>> d\n\
     <!-- Before --><library/><!-- After -->\n\
     >>> d.append('text')\n\
     Traceback (most recent call last):\n\
         ...\n\
     TypeError: Text nodes can only be added to an Element node.\n\
-    >>> d.append(nodetree.Element('extra'))\n\
+    >>> d.append(nodetree.orm.Element('extra'))\n\
     Traceback (most recent call last):\n\
         ...\n\
     ValueError: Document already contains a root Element\n\0";
@@ -79,9 +94,9 @@ Document.feed([chunk])\n\
 Feed a bytes/str chunk into a streaming Document, or None/empty for EOF.\n\
 Returns True when the document stream is complete, False if more input is needed.\n\
 \n\
-    >>> import asyncio, nodetree\n\
+    >>> import asyncio, nodetree.orm\n\
     >>> async def feed_demo():\n\
-    ...     d = nodetree.Document(asyncio.StreamReader())\n\
+    ...     d = nodetree.orm.Document(asyncio.StreamReader())\n\
     ...     done1 = d.feed(b'<!-- head --><root>')\n\
     ...     n1 = len(d)\n\
     ...     done2 = d.feed(b'</root>')\n\
@@ -89,7 +104,7 @@ Returns True when the document stream is complete, False if more input is needed
     ...     return done1, n1, done2, done3, len(d)\n\
     >>> asyncio.run(feed_demo())\n\
     (False, 2, False, True, 2)\n\
-    >>> d = nodetree.Document('<a/>')\n\
+    >>> d = nodetree.orm.Document('<a/>')\n\
     >>> d.feed()\n\
     True\n\0";
 
@@ -98,15 +113,15 @@ Document.pop([index=-1])\n\
 \n\
 Remove and return a child node by index.\n\
 \n\
-    >>> import nodetree\n\
-    >>> d = nodetree.Document('<!-- a --><root/><!-- b -->')\n\
+    >>> import nodetree.orm\n\
+    >>> d = nodetree.orm.Document('<!-- a --><root/><!-- b -->')\n\
     >>> d.pop(0)\n\
     <!-- a -->\n\
     >>> d.pop()\n\
     <!-- b -->\n\
     >>> len(d)\n\
     1\n\
-    >>> nodetree.Document().pop()\n\
+    >>> nodetree.orm.Document().pop()\n\
     Traceback (most recent call last):\n\
         ...\n\
     IndexError: pop from empty Document\n\0";
@@ -116,11 +131,11 @@ Document.root\n\
 \n\
 Get, replace, or delete the document's root Element.\n\
 \n\
-    >>> import nodetree\n\
-    >>> d = nodetree.Document('<!-- start --><catalog/>')\n\
+    >>> import nodetree.orm\n\
+    >>> d = nodetree.orm.Document('<!-- start --><catalog/>')\n\
     >>> d.root\n\
     <catalog/>\n\
-    >>> d.root = nodetree.Element('library')\n\
+    >>> d.root = nodetree.orm.Element('library')\n\
     >>> d\n\
     <!-- start --><library/>\n\
     >>> del d.root\n\
@@ -646,3 +661,364 @@ pub unsafe extern "C" fn nodetree_doc_attr_has(
     };
     inner.attr_has(root, key)
 }
+
+unsafe extern "C" fn doc_new_cb(argc: usize, argv: *const NodetreeVal) -> NodetreeResult {
+    if argc > 1 {
+        return NodetreeResult::err(
+            NodetreeErr::TypeError,
+            b"Document() takes at most 1 argument\0",
+        );
+    }
+    if argc == 0 || argv.is_null() || (*argv).tag == NodetreeValTag::None {
+        let ptr = nodetree_doc_new();
+        if ptr.is_null() {
+            return NodetreeResult::err(NodetreeErr::MemoryError, b"failed to allocate Document\0");
+        }
+        return NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF));
+    }
+    let arg = &*argv;
+    if arg.tag == NodetreeValTag::Stream {
+        let ptr = nodetree_doc_new_stream();
+        if ptr.is_null() {
+            return NodetreeResult::err(NodetreeErr::MemoryError, b"failed to allocate Document\0");
+        }
+        return NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF));
+    }
+    let Some(bytes) = arg.as_bytes() else {
+        return NodetreeResult::err(
+            NodetreeErr::TypeError,
+            b"Document() expects str, bytes, or a stream with read()\0",
+        );
+    };
+    let ptr = nodetree_doc_parse_xml(bytes.as_ptr(), bytes.len());
+    if ptr.is_null() {
+        return NodetreeResult::err(NodetreeErr::ValueError, b"failed to parse XML document\0");
+    }
+    NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
+}
+
+unsafe extern "C" fn doc_free_cb(handle: *mut c_void) {
+    nodetree_doc_free(handle.cast::<NodetreeDoc>());
+}
+
+unsafe extern "C" fn doc_str_cb(handle: *const c_void) -> NodetreeResult {
+    let s = nodetree_doc_to_xml(handle.cast::<NodetreeDoc>());
+    NodetreeResult::ok(NodetreeVal::from_str(s))
+}
+
+unsafe extern "C" fn doc_len_cb(handle: *const c_void) -> isize {
+    nodetree_doc_len(handle.cast::<NodetreeDoc>()) as isize
+}
+
+unsafe extern "C" fn doc_contains_cb(
+    handle: *const c_void,
+    key: *const NodetreeVal,
+) -> NodetreeResult {
+    if key.is_null() {
+        return NodetreeResult::ok(NodetreeVal::bool(false));
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    let k = &*key;
+    let has = match k.tag {
+        NodetreeValTag::Obj if k.type_def == &super::Element::TYPE_DEF => {
+            nodetree_doc_has_elem(doc, k.ptr.cast::<NodetreeElement>())
+        }
+        NodetreeValTag::Str | NodetreeValTag::Bytes => {
+            let Some(s) = k.as_utf8() else {
+                return NodetreeResult::ok(NodetreeVal::bool(false));
+            };
+            nodetree_doc_attr_has(doc, s.as_ptr(), s.len())
+        }
+        _ => false,
+    };
+    NodetreeResult::ok(NodetreeVal::bool(has))
+}
+
+unsafe extern "C" fn doc_getitem_cb(
+    handle: *const c_void,
+    key: *const NodetreeVal,
+) -> NodetreeResult {
+    if key.is_null() {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"invalid index\0");
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    match (*key).tag {
+        NodetreeValTag::Int => child_to_result(nodetree_doc_child_get(doc, (*key).int_val)),
+        NodetreeValTag::Str | NodetreeValTag::Bytes => {
+            let Some(k) = (*key).as_utf8() else {
+                return NodetreeResult::err(NodetreeErr::TypeError, b"attribute name must be UTF-8\0");
+            };
+            let val = nodetree_doc_attr_get(doc, k.as_ptr(), k.len());
+            if val.ptr.is_null() {
+                return NodetreeResult::err(NodetreeErr::KeyError, b"attribute not found\0");
+            }
+            NodetreeResult::ok(NodetreeVal::from_str(val))
+        }
+        _ => NodetreeResult::err(NodetreeErr::TypeError, b"Document indices must be int or str\0"),
+    }
+}
+
+unsafe extern "C" fn doc_setitem_cb(
+    handle: *mut c_void,
+    key: *const NodetreeVal,
+    val: *const NodetreeVal,
+) -> NodetreeResult {
+    if key.is_null() {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"invalid index\0");
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    match (*key).tag {
+        NodetreeValTag::Int => {
+            let idx = (*key).int_val;
+            if val.is_null() {
+                if !nodetree_doc_child_del(doc, idx) {
+                    return NodetreeResult::err(
+                        NodetreeErr::IndexError,
+                        b"child index out of range\0",
+                    );
+                }
+                return NodetreeResult::ok_none();
+            }
+            let v = &*val;
+            match v.tag {
+                NodetreeValTag::Str | NodetreeValTag::Bytes => {
+                    NodetreeResult::err(
+                        NodetreeErr::TypeError,
+                        b"Text nodes can only be added to an Element node.\0",
+                    )
+                }
+                NodetreeValTag::Obj if v.type_def == &super::Element::TYPE_DEF => {
+                    let rc = nodetree_doc_child_set_elem(doc, idx, v.ptr.cast::<NodetreeElement>());
+                    if rc == -2 {
+                        NodetreeResult::err(
+                            NodetreeErr::ValueError,
+                            b"Document already contains a root Element\0",
+                        )
+                    } else if rc < 0 {
+                        NodetreeResult::err(NodetreeErr::IndexError, b"child index out of range\0")
+                    } else {
+                        NodetreeResult::ok_none()
+                    }
+                }
+                NodetreeValTag::Obj if v.type_def == &super::Comment::TYPE_DEF => {
+                    if !nodetree_doc_child_set_comment(doc, idx, v.ptr.cast::<NodetreeComment>()) {
+                        return NodetreeResult::err(
+                            NodetreeErr::IndexError,
+                            b"child index out of range\0",
+                        );
+                    }
+                    NodetreeResult::ok_none()
+                }
+                NodetreeValTag::Obj if v.type_def == &super::ProcessingInstruction::TYPE_DEF => {
+                    if !nodetree_doc_child_set_pi(doc, idx, v.ptr.cast::<NodetreePI>()) {
+                        return NodetreeResult::err(
+                            NodetreeErr::IndexError,
+                            b"child index out of range\0",
+                        );
+                    }
+                    NodetreeResult::ok_none()
+                }
+                _ => NodetreeResult::err(NodetreeErr::TypeError, b"Unsupported XML type\0"),
+            }
+        }
+        NodetreeValTag::Str | NodetreeValTag::Bytes => {
+            let Some(k) = (*key).as_utf8() else {
+                return NodetreeResult::err(NodetreeErr::TypeError, b"attribute name must be UTF-8\0");
+            };
+            if val.is_null() {
+                if !nodetree_doc_attr_del(doc, k.as_ptr(), k.len()) {
+                    return NodetreeResult::err(NodetreeErr::KeyError, b"attribute not found\0");
+                }
+                return NodetreeResult::ok_none();
+            }
+            let Some(v_str) = (*val).as_utf8() else {
+                return NodetreeResult::err(
+                    NodetreeErr::TypeError,
+                    b"attribute value must be str or bytes\0",
+                );
+            };
+            if !nodetree_doc_attr_set(doc, k.as_ptr(), k.len(), v_str.as_ptr(), v_str.len()) {
+                return NodetreeResult::err(NodetreeErr::KeyError, b"Document has no root element\0");
+            }
+            NodetreeResult::ok_none()
+        }
+        _ => NodetreeResult::err(NodetreeErr::TypeError, b"Document indices must be int or str\0"),
+    }
+}
+
+unsafe extern "C" fn doc_append_cb(
+    handle: *mut c_void,
+    argc: usize,
+    argv: *const NodetreeVal,
+) -> NodetreeResult {
+    if argc != 1 || argv.is_null() {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"append() takes 1 argument\0");
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    let item = &*argv;
+    match item.tag {
+        NodetreeValTag::Str | NodetreeValTag::Bytes => NodetreeResult::err(
+            NodetreeErr::TypeError,
+            b"Text nodes can only be added to an Element node.\0",
+        ),
+        NodetreeValTag::Obj if item.type_def == &super::Element::TYPE_DEF => {
+            let rc = nodetree_doc_append_elem(doc, item.ptr.cast::<NodetreeElement>());
+            if rc == -2 {
+                NodetreeResult::err(
+                    NodetreeErr::ValueError,
+                    b"Document already contains a root Element\0",
+                )
+            } else if rc < 0 {
+                NodetreeResult::err(NodetreeErr::ValueError, b"error appending Element\0")
+            } else {
+                NodetreeResult::ok_none()
+            }
+        }
+        NodetreeValTag::Obj if item.type_def == &super::Comment::TYPE_DEF => {
+            if !nodetree_doc_append_comment(doc, item.ptr.cast::<NodetreeComment>()) {
+                return NodetreeResult::err(NodetreeErr::ValueError, b"error appending Comment\0");
+            }
+            NodetreeResult::ok_none()
+        }
+        NodetreeValTag::Obj if item.type_def == &super::ProcessingInstruction::TYPE_DEF => {
+            if !nodetree_doc_append_pi(doc, item.ptr.cast::<NodetreePI>()) {
+                return NodetreeResult::err(
+                    NodetreeErr::ValueError,
+                    b"error appending ProcessingInstruction\0",
+                );
+            }
+            NodetreeResult::ok_none()
+        }
+        _ => NodetreeResult::err(NodetreeErr::TypeError, b"Unsupported XML type\0"),
+    }
+}
+
+unsafe extern "C" fn doc_feed_cb(
+    handle: *mut c_void,
+    argc: usize,
+    argv: *const NodetreeVal,
+) -> NodetreeResult {
+    if argc > 1 {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"feed() takes at most 1 argument\0");
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    let status = if argc == 0 || argv.is_null() || (*argv).tag == NodetreeValTag::None {
+        nodetree_doc_end_input(doc)
+    } else {
+        let Some(bytes) = (*argv).as_bytes() else {
+            return NodetreeResult::err(
+                NodetreeErr::TypeError,
+                b"feed() expects bytes, str, or None\0",
+            );
+        };
+        if bytes.is_empty() {
+            nodetree_doc_end_input(doc)
+        } else {
+            nodetree_doc_feed(doc, bytes.as_ptr(), bytes.len())
+        }
+    };
+    if status < 0 {
+        return NodetreeResult::err(NodetreeErr::ValueError, b"XML stream parse error\0");
+    }
+    NodetreeResult::ok(NodetreeVal::bool(status > 0))
+}
+
+unsafe extern "C" fn doc_pop_cb(
+    handle: *mut c_void,
+    argc: usize,
+    argv: *const NodetreeVal,
+) -> NodetreeResult {
+    if argc > 1 {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"pop() takes at most 1 argument\0");
+    }
+    let doc = handle.cast::<NodetreeDoc>();
+    if nodetree_doc_len(doc) == 0 {
+        return NodetreeResult::err(NodetreeErr::IndexError, b"pop from empty Document\0");
+    }
+    let idx = if argc == 1 && !argv.is_null() {
+        if (*argv).tag != NodetreeValTag::Int {
+            return NodetreeResult::err(NodetreeErr::TypeError, b"pop() index must be int\0");
+        }
+        (*argv).int_val
+    } else {
+        -1
+    };
+    child_to_result(nodetree_doc_pop(doc, idx))
+}
+
+unsafe extern "C" fn doc_root_get_cb(handle: *const c_void) -> NodetreeResult {
+    let root = nodetree_doc_root_get(handle.cast::<NodetreeDoc>());
+    if root.is_null() {
+        NodetreeResult::ok_none()
+    } else {
+        NodetreeResult::ok(NodetreeVal::obj(
+            root.cast::<c_void>(),
+            &super::Element::TYPE_DEF,
+        ))
+    }
+}
+
+unsafe extern "C" fn doc_root_set_cb(
+    handle: *mut c_void,
+    val: *const NodetreeVal,
+) -> NodetreeResult {
+    let doc = handle.cast::<NodetreeDoc>();
+    if val.is_null() || (*val).tag == NodetreeValTag::None {
+        nodetree_doc_root_set(doc, ptr::null());
+        return NodetreeResult::ok_none();
+    }
+    let v = &*val;
+    if v.tag != NodetreeValTag::Obj || v.type_def != &super::Element::TYPE_DEF {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"root attribute must be an Element\0");
+    }
+    if !nodetree_doc_root_set(doc, v.ptr.cast::<NodetreeElement>()) {
+        return NodetreeResult::err(NodetreeErr::ValueError, b"failed to set Document.root\0");
+    }
+    NodetreeResult::ok_none()
+}
+
+static METHODS: &[NodetreeMethodDef] = &[
+    NodetreeMethodDef {
+        name: b"append\0".as_ptr().cast::<c_char>(),
+        doc: DOC_APPEND_DOC.as_ptr().cast::<c_char>(),
+        func: Some(doc_append_cb),
+    },
+    NodetreeMethodDef {
+        name: b"feed\0".as_ptr().cast::<c_char>(),
+        doc: DOC_FEED_DOC.as_ptr().cast::<c_char>(),
+        func: Some(doc_feed_cb),
+    },
+    NodetreeMethodDef {
+        name: b"pop\0".as_ptr().cast::<c_char>(),
+        doc: DOC_POP_DOC.as_ptr().cast::<c_char>(),
+        func: Some(doc_pop_cb),
+    },
+    NodetreeMethodDef::SENTINEL,
+];
+
+static PROPS: &[NodetreePropDef] = &[
+    NodetreePropDef {
+        name: b"root\0".as_ptr().cast::<c_char>(),
+        doc: DOC_ROOT_DOC.as_ptr().cast::<c_char>(),
+        get: Some(doc_root_get_cb),
+        set: Some(doc_root_set_cb),
+    },
+    NodetreePropDef::SENTINEL,
+];
+
+/// Type descriptor for `nodetree.orm.Document`.
+pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
+    name: b"Document\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.orm.Document\0".as_ptr().cast::<c_char>(),
+    doc: DOC_TYPE_DOC.as_ptr().cast::<c_char>(),
+    accepts_stream: true,
+    new_fn: Some(doc_new_cb),
+    free_fn: Some(doc_free_cb),
+    str_fn: Some(doc_str_cb),
+    len_fn: Some(doc_len_cb),
+    contains_fn: Some(doc_contains_cb),
+    getitem_fn: Some(doc_getitem_cb),
+    setitem_fn: Some(doc_setitem_cb),
+    methods: METHODS.as_ptr(),
+    props: PROPS.as_ptr(),
+};

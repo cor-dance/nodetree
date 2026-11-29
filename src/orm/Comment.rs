@@ -1,14 +1,18 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 use core::ptr;
 use core::slice;
 use core::str;
 
 use exi::dom::NodeId;
 
-use crate::Document::{NodetreeDocInner, NodetreeStr};
+use crate::ffi::{
+    NodetreeErr, NodetreeMethodDef, NodetreePropDef, NodetreeResult, NodetreeTypeDef, NodetreeVal,
+};
+
+use super::Document::{NodetreeDocInner, NodetreeStr};
 
 static COMMENT_TYPE_DOC: &[u8] = b"\
 Comment(comment)\n\
@@ -16,8 +20,8 @@ Comment(comment)\n\
 Comment nodes contain information useful to a human reading an XML\n\
 document but are not generally intended for processing.\n\
 \n\
-    >>> import nodetree\n\
-    >>> c = nodetree.Comment(' Template by Peter ')\n\
+    >>> import nodetree.orm\n\
+    >>> c = nodetree.orm.Comment(' Template by Peter ')\n\
     >>> c\n\
     <!-- Template by Peter -->\n\
     >>> str(c)\n\
@@ -84,3 +88,47 @@ pub unsafe extern "C" fn nodetree_comment_to_xml(comment: *const NodetreeComment
     };
     NodetreeDocInner::node_to_xml(&comment.doc, comment.node)
 }
+
+unsafe extern "C" fn comment_new_cb(argc: usize, argv: *const NodetreeVal) -> NodetreeResult {
+    if argc != 1 || argv.is_null() {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"Comment() requires 1 string argument\0");
+    }
+    let arg = &*argv;
+    let Some(text) = arg.as_utf8() else {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"Comment() expects str or bytes\0");
+    };
+    let ptr = nodetree_comment_new(text.as_ptr(), text.len());
+    if ptr.is_null() {
+        return NodetreeResult::err(NodetreeErr::MemoryError, b"failed to allocate Comment\0");
+    }
+    NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
+}
+
+unsafe extern "C" fn comment_free_cb(handle: *mut c_void) {
+    nodetree_comment_free(handle.cast::<NodetreeComment>());
+}
+
+unsafe extern "C" fn comment_str_cb(handle: *const c_void) -> NodetreeResult {
+    let s = nodetree_comment_to_xml(handle.cast::<NodetreeComment>());
+    NodetreeResult::ok(NodetreeVal::from_str(s))
+}
+
+static METHODS: &[NodetreeMethodDef] = &[NodetreeMethodDef::SENTINEL];
+static PROPS: &[NodetreePropDef] = &[NodetreePropDef::SENTINEL];
+
+/// Type descriptor for `nodetree.orm.Comment`.
+pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
+    name: b"Comment\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.orm.Comment\0".as_ptr().cast::<c_char>(),
+    doc: COMMENT_TYPE_DOC.as_ptr().cast::<c_char>(),
+    accepts_stream: false,
+    new_fn: Some(comment_new_cb),
+    free_fn: Some(comment_free_cb),
+    str_fn: Some(comment_str_cb),
+    len_fn: None,
+    contains_fn: None,
+    getitem_fn: None,
+    setitem_fn: None,
+    methods: METHODS.as_ptr(),
+    props: PROPS.as_ptr(),
+};

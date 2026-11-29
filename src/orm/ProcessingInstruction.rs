@@ -1,25 +1,30 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use core::cell::RefCell;
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 use core::ptr;
 use core::slice;
 use core::str;
 
 use exi::dom::NodeId;
 
-use crate::Document::{NodetreeDocInner, NodetreeStr};
+use crate::ffi::{
+    NodetreeErr, NodetreeMethodDef, NodetreePropDef, NodetreeResult, NodetreeTypeDef, NodetreeVal,
+    NodetreeValTag,
+};
+
+use super::Document::{NodetreeDocInner, NodetreeStr};
 
 static PI_TYPE_DOC: &[u8] = b"\
 ProcessingInstruction(name[, content])\n\
 \n\
 Processing Instructions carry instructions intended for XML applications.\n\
 \n\
-    >>> import nodetree\n\
-    >>> pi = nodetree.ProcessingInstruction('target', 'content')\n\
+    >>> import nodetree.orm\n\
+    >>> pi = nodetree.orm.ProcessingInstruction('target', 'content')\n\
     >>> pi\n\
     <?target content?>\n\
-    >>> nodetree.ProcessingInstruction('xml-stylesheet')\n\
+    >>> nodetree.orm.ProcessingInstruction('xml-stylesheet')\n\
     <?xml-stylesheet?>\n\0";
 
 static PI_NAME_DOC: &[u8] = b"\
@@ -27,8 +32,8 @@ ProcessingInstruction.name\n\
 \n\
 Get or set the processing instruction's target name.\n\
 \n\
-    >>> import nodetree\n\
-    >>> pi = nodetree.ProcessingInstruction('foo', 'alpha')\n\
+    >>> import nodetree.orm\n\
+    >>> pi = nodetree.orm.ProcessingInstruction('foo', 'alpha')\n\
     >>> pi.name\n\
     'foo'\n\
     >>> pi.name = 'bar'\n\
@@ -40,8 +45,8 @@ ProcessingInstruction.content\n\
 \n\
 Get, set, or delete the processing instruction's content.\n\
 \n\
-    >>> import nodetree\n\
-    >>> pi = nodetree.ProcessingInstruction('xml-stylesheet')\n\
+    >>> import nodetree.orm\n\
+    >>> pi = nodetree.orm.ProcessingInstruction('xml-stylesheet')\n\
     >>> pi.content is None\n\
     True\n\
     >>> pi.content = 'href=\"style.xsl\"'\n\
@@ -210,3 +215,130 @@ pub unsafe extern "C" fn nodetree_pi_content_set(
     };
     pi.doc.borrow_mut().doc_mut().set_content(pi.node, text).is_ok()
 }
+
+unsafe extern "C" fn pi_new_cb(argc: usize, argv: *const NodetreeVal) -> NodetreeResult {
+    if !(1..=2).contains(&argc) || argv.is_null() {
+        return NodetreeResult::err(
+            NodetreeErr::TypeError,
+            b"ProcessingInstruction() takes 1 or 2 arguments\0",
+        );
+    }
+    let args = slice::from_raw_parts(argv, argc);
+    let Some(name) = args[0].as_utf8() else {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"name must be str or bytes\0");
+    };
+    let content = if argc == 2 && args[1].tag != NodetreeValTag::None {
+        let Some(c) = args[1].as_utf8() else {
+            return NodetreeResult::err(NodetreeErr::TypeError, b"content must be str or bytes\0");
+        };
+        c
+    } else {
+        ""
+    };
+    let ptr = nodetree_pi_new(
+        name.as_ptr(),
+        name.len(),
+        content.as_ptr(),
+        content.len(),
+    );
+    if ptr.is_null() {
+        return NodetreeResult::err(
+            NodetreeErr::ValueError,
+            b"invalid processing instruction\0",
+        );
+    }
+    NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
+}
+
+unsafe extern "C" fn pi_free_cb(handle: *mut c_void) {
+    nodetree_pi_free(handle.cast::<NodetreePI>());
+}
+
+unsafe extern "C" fn pi_str_cb(handle: *const c_void) -> NodetreeResult {
+    let s = nodetree_pi_to_xml(handle.cast::<NodetreePI>());
+    NodetreeResult::ok(NodetreeVal::from_str(s))
+}
+
+unsafe extern "C" fn pi_name_get_cb(handle: *const c_void) -> NodetreeResult {
+    let s = nodetree_pi_name_get(handle.cast::<NodetreePI>());
+    NodetreeResult::ok(NodetreeVal::from_str(s))
+}
+
+unsafe extern "C" fn pi_name_set_cb(handle: *mut c_void, val: *const NodetreeVal) -> NodetreeResult {
+    if val.is_null() {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"cannot delete name property\0");
+    }
+    let Some(name) = (*val).as_utf8() else {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"name property must be a string\0");
+    };
+    if !nodetree_pi_name_set(handle.cast::<NodetreePI>(), name.as_ptr(), name.len()) {
+        return NodetreeResult::err(
+            NodetreeErr::ValueError,
+            b"invalid processing instruction name\0",
+        );
+    }
+    NodetreeResult::ok_none()
+}
+
+unsafe extern "C" fn pi_content_get_cb(handle: *const c_void) -> NodetreeResult {
+    let s = nodetree_pi_content_get(handle.cast::<NodetreePI>());
+    if s.ptr.is_null() {
+        NodetreeResult::ok_none()
+    } else {
+        NodetreeResult::ok(NodetreeVal::from_str(s))
+    }
+}
+
+unsafe extern "C" fn pi_content_set_cb(
+    handle: *mut c_void,
+    val: *const NodetreeVal,
+) -> NodetreeResult {
+    if val.is_null() || (*val).tag == NodetreeValTag::None {
+        nodetree_pi_content_set(handle.cast::<NodetreePI>(), ptr::null(), 0);
+        return NodetreeResult::ok_none();
+    }
+    let Some(text) = (*val).as_utf8() else {
+        return NodetreeResult::err(NodetreeErr::TypeError, b"content must be a string\0");
+    };
+    if !nodetree_pi_content_set(handle.cast::<NodetreePI>(), text.as_ptr(), text.len()) {
+        return NodetreeResult::err(
+            NodetreeErr::ValueError,
+            b"invalid processing instruction content\0",
+        );
+    }
+    NodetreeResult::ok_none()
+}
+
+static METHODS: &[NodetreeMethodDef] = &[NodetreeMethodDef::SENTINEL];
+static PROPS: &[NodetreePropDef] = &[
+    NodetreePropDef {
+        name: b"content\0".as_ptr().cast::<c_char>(),
+        doc: PI_CONTENT_DOC.as_ptr().cast::<c_char>(),
+        get: Some(pi_content_get_cb),
+        set: Some(pi_content_set_cb),
+    },
+    NodetreePropDef {
+        name: b"name\0".as_ptr().cast::<c_char>(),
+        doc: PI_NAME_DOC.as_ptr().cast::<c_char>(),
+        get: Some(pi_name_get_cb),
+        set: Some(pi_name_set_cb),
+    },
+    NodetreePropDef::SENTINEL,
+];
+
+/// Type descriptor for `nodetree.orm.ProcessingInstruction`.
+pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
+    name: b"ProcessingInstruction\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.orm.ProcessingInstruction\0".as_ptr().cast::<c_char>(),
+    doc: PI_TYPE_DOC.as_ptr().cast::<c_char>(),
+    accepts_stream: false,
+    new_fn: Some(pi_new_cb),
+    free_fn: Some(pi_free_cb),
+    str_fn: Some(pi_str_cb),
+    len_fn: None,
+    contains_fn: None,
+    getitem_fn: None,
+    setitem_fn: None,
+    methods: METHODS.as_ptr(),
+    props: PROPS.as_ptr(),
+};

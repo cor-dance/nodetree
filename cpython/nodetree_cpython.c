@@ -1,1067 +1,652 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "nodetree_ffi.h"
 
+/* ---- Type registry & generic object ---- */
+
+#define MAX_NODETREE_TYPES 64
+#define MAX_CALL_ARGS 8
+
+typedef struct {
+    const NodetreeTypeDef *def;
+    PyTypeObject *py_type;
+} TypeEntry;
+
+static TypeEntry g_types[MAX_NODETREE_TYPES];
+static size_t g_type_count = 0;
+
 typedef struct {
     PyObject_HEAD
-    NodetreeDoc *doc;
+    const NodetreeTypeDef *def;
+    void *handle;
     PyObject *stream;
-} nodetree_Document_Object;
+} nodetree_Object;
 
-typedef struct {
-    PyObject_HEAD
-    NodetreeElement *elem;
-} nodetree_Element_Object;
+static int register_type_mapping(const NodetreeTypeDef *def, PyTypeObject *py_type) {
+    if (g_type_count >= MAX_NODETREE_TYPES) {
+        PyErr_SetString(PyExc_RuntimeError, "too many nodetree types");
+        return -1;
+    }
+    g_types[g_type_count].def = def;
+    g_types[g_type_count].py_type = py_type;
+    g_type_count++;
+    return 0;
+}
 
-typedef struct {
-    PyObject_HEAD
-    NodetreeComment *comment;
-} nodetree_Comment_Object;
+static const NodetreeTypeDef *find_type_def(const PyTypeObject *py_type) {
+    for (size_t i = 0; i < g_type_count; i++) {
+        if (g_types[i].py_type == py_type) {
+            return g_types[i].def;
+        }
+    }
+    return NULL;
+}
 
-typedef struct {
-    PyObject_HEAD
-    NodetreePI *pi;
-} nodetree_PI_Object;
+static PyTypeObject *find_py_type(const NodetreeTypeDef *def) {
+    for (size_t i = 0; i < g_type_count; i++) {
+        if (g_types[i].def == def) {
+            return g_types[i].py_type;
+        }
+    }
+    return NULL;
+}
 
-static PyTypeObject nodetree_Element_Type;
-static PyTypeObject nodetree_Comment_Type;
-static PyTypeObject nodetree_PI_Type;
+static int is_nodetree_instance(PyObject *obj) {
+    PyTypeObject *tp = Py_TYPE(obj);
+    return find_type_def(tp) != NULL;
+}
 
-/* ---- Helpers ---- */
+/* ---- Value marshaling & error mapping ---- */
 
-static PyObject *str_from_nodetree(NodetreeStr s) {
-    if (s.ptr == NULL) {
+static void set_py_error(NodetreeErr err, const char *msg) {
+    const char *text = msg != NULL ? msg : "nodetree error";
+    switch (err) {
+        case NODETREE_ERR_TYPE:
+            PyErr_SetString(PyExc_TypeError, text);
+            break;
+        case NODETREE_ERR_VALUE:
+            PyErr_SetString(PyExc_ValueError, text);
+            break;
+        case NODETREE_ERR_KEY:
+            PyErr_SetString(PyExc_KeyError, text);
+            break;
+        case NODETREE_ERR_INDEX:
+            PyErr_SetString(PyExc_IndexError, text);
+            break;
+        case NODETREE_ERR_MEMORY:
+            PyErr_NoMemory();
+            break;
+        default:
+            PyErr_SetString(PyExc_RuntimeError, text);
+            break;
+    }
+}
+
+static PyObject *str_from_val(NodetreeVal val) {
+    if (val.ptr == NULL) {
         return PyUnicode_FromString("");
     }
-    PyObject *ret = PyUnicode_FromStringAndSize((const char *)s.ptr, (Py_ssize_t)s.len);
+    PyObject *ret = PyUnicode_FromStringAndSize((const char *)val.ptr, (Py_ssize_t)val.len);
+    NodetreeStr s = {(uint8_t *)val.ptr, val.len, val.cap};
     nodetree_str_free(s);
     return ret;
 }
 
-static int extract_utf8(PyObject *value, const char **out_ptr, Py_ssize_t *out_len) {
-    if (PyUnicode_Check(value)) {
-        const char *text = PyUnicode_AsUTF8AndSize(value, out_len);
-        if (text == NULL) {
-            return -1;
-        }
-        *out_ptr = text;
+static int py_to_val(PyObject *obj, NodetreeVal *out) {
+    memset(out, 0, sizeof(*out));
+    if (obj == NULL || obj == Py_None) {
+        out->tag = NODETREE_VAL_NONE;
         return 0;
     }
-    if (PyBytes_Check(value)) {
-        char *buf = NULL;
-        if (PyBytes_AsStringAndSize(value, &buf, out_len) < 0) {
-            return -1;
-        }
-        *out_ptr = buf;
+    if (PyBool_Check(obj)) {
+        out->tag = NODETREE_VAL_BOOL;
+        out->int_val = (obj == Py_True) ? 1 : 0;
         return 0;
     }
-    return 1;
-}
-
-static PyObject *wrap_nodetree_child(NodetreeChild child) {
-    switch (child.kind) {
-        case NODETREE_NODE_ELEMENT: {
-            nodetree_Element_Object *obj =
-                (nodetree_Element_Object *)nodetree_Element_Type.tp_alloc(&nodetree_Element_Type, 0);
-            if (obj == NULL) {
-                nodetree_elem_free((NodetreeElement *)child.ptr);
-                return NULL;
-            }
-            obj->elem = (NodetreeElement *)child.ptr;
-            return (PyObject *)obj;
+    if (PyLong_Check(obj)) {
+        Py_ssize_t v = PyLong_AsSsize_t(obj);
+        if (v == -1 && PyErr_Occurred()) {
+            return -1;
         }
-        case NODETREE_NODE_COMMENT: {
-            nodetree_Comment_Object *obj =
-                (nodetree_Comment_Object *)nodetree_Comment_Type.tp_alloc(&nodetree_Comment_Type, 0);
-            if (obj == NULL) {
-                nodetree_comment_free((NodetreeComment *)child.ptr);
-                return NULL;
-            }
-            obj->comment = (NodetreeComment *)child.ptr;
-            return (PyObject *)obj;
-        }
-        case NODETREE_NODE_PI: {
-            nodetree_PI_Object *obj =
-                (nodetree_PI_Object *)nodetree_PI_Type.tp_alloc(&nodetree_PI_Type, 0);
-            if (obj == NULL) {
-                nodetree_pi_free((NodetreePI *)child.ptr);
-                return NULL;
-            }
-            obj->pi = (NodetreePI *)child.ptr;
-            return (PyObject *)obj;
-        }
-        case NODETREE_NODE_TEXT:
-            return str_from_nodetree(child.text);
-        default:
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return NULL;
+        out->tag = NODETREE_VAL_INT;
+        out->int_val = (ptrdiff_t)v;
+        return 0;
     }
-}
-
-/* ---- Document ---- */
-
-static PyObject *Document_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
-    PyObject *arg = Py_None;
-
-    if (kwds != NULL && PyDict_GET_SIZE(kwds) != 0) {
-        PyErr_SetString(PyExc_TypeError, "Document() takes no keyword arguments");
-        return NULL;
-    }
-    if (!PyArg_ParseTuple(args, "|O:Document", &arg)) {
-        return NULL;
-    }
-
-    nodetree_Document_Object *self =
-        (nodetree_Document_Object *)type->tp_alloc(type, 0);
-    if (self == NULL) {
-        return NULL;
-    }
-    self->stream = NULL;
-
-    if (arg == Py_None) {
-        self->doc = nodetree_doc_new();
-        if (self->doc == NULL) {
-            Py_DECREF(self);
-            return PyErr_NoMemory();
-        }
-        return (PyObject *)self;
-    }
-
-    const char *data = NULL;
-    Py_ssize_t size = 0;
-    int rc = extract_utf8(arg, &data, &size);
-    if (rc < 0) {
-        Py_DECREF(self);
-        return NULL;
-    }
-    if (rc == 0) {
-        self->doc = nodetree_doc_parse_xml((const uint8_t *)data, (size_t)size);
-        if (self->doc == NULL) {
-            Py_DECREF(self);
-            PyErr_SetString(PyExc_ValueError, "failed to parse XML document");
-            return NULL;
-        }
-        return (PyObject *)self;
-    }
-
-    if (PyObject_HasAttrString(arg, "read")) {
-        if (PyObject_HasAttrString(arg, "at_eof")) {
-            self->doc = nodetree_doc_new_stream();
-            if (self->doc == NULL) {
-                Py_DECREF(self);
-                return PyErr_NoMemory();
-            }
-            Py_INCREF(arg);
-            self->stream = arg;
-            return (PyObject *)self;
-        }
-
-        PyObject *content = PyObject_CallMethod(arg, "read", NULL);
-        if (content == NULL) {
-            Py_DECREF(self);
-            return NULL;
-        }
-        const char *buf = NULL;
-        Py_ssize_t buf_len = 0;
-        int read_rc = extract_utf8(content, &buf, &buf_len);
-        if (read_rc < 0) {
-            Py_DECREF(content);
-            Py_DECREF(self);
-            return NULL;
-        }
-        if (read_rc > 0) {
-            Py_DECREF(content);
-            Py_DECREF(self);
-            PyErr_SetString(PyExc_TypeError, "stream.read() must return str or bytes");
-            return NULL;
-        }
-        self->doc = nodetree_doc_parse_xml((const uint8_t *)buf, (size_t)buf_len);
-        Py_DECREF(content);
-        if (self->doc == NULL) {
-            Py_DECREF(self);
-            PyErr_SetString(PyExc_ValueError, "failed to parse XML document");
-            return NULL;
-        }
-        return (PyObject *)self;
-    }
-
-    Py_DECREF(self);
-    PyErr_SetString(PyExc_TypeError, "Document() expects str, bytes, or a stream with read()");
-    return NULL;
-}
-
-static void Document_dealloc(nodetree_Document_Object *self) {
-    Py_CLEAR(self->stream);
-    nodetree_doc_free(self->doc);
-    self->doc = NULL;
-    Py_TYPE(self)->tp_free((PyObject *)self);
-}
-
-static PyObject *Document_feed(nodetree_Document_Object *self, PyObject *args) {
-    PyObject *chunk = Py_None;
-    if (!PyArg_ParseTuple(args, "|O:feed", &chunk)) {
-        return NULL;
-    }
-
-    int status;
-    if (chunk == Py_None) {
-        status = nodetree_doc_end_input(self->doc);
-    } else {
-        const char *data = NULL;
+    if (PyUnicode_Check(obj)) {
         Py_ssize_t len = 0;
-        int rc = extract_utf8(chunk, &data, &len);
-        if (rc < 0) {
-            return NULL;
-        }
-        if (rc > 0) {
-            PyErr_SetString(PyExc_TypeError, "feed() expects bytes, str, or None");
-            return NULL;
-        }
-        if (len == 0) {
-            status = nodetree_doc_end_input(self->doc);
-        } else {
-            status = nodetree_doc_feed(self->doc, (const uint8_t *)data, (size_t)len);
-        }
-    }
-
-    if (status < 0) {
-        PyErr_SetString(PyExc_ValueError, "XML stream parse error");
-        return NULL;
-    }
-    return PyBool_FromLong(status > 0);
-}
-
-static PyObject *Document_str(nodetree_Document_Object *self) {
-    return str_from_nodetree(nodetree_doc_to_xml(self->doc));
-}
-
-static Py_ssize_t Document_sq_length(nodetree_Document_Object *self) {
-    return (Py_ssize_t)nodetree_doc_len(self->doc);
-}
-
-static int Document_sq_contains(nodetree_Document_Object *self, PyObject *key) {
-    if (PyObject_TypeCheck(key, &nodetree_Element_Type)) {
-        return nodetree_doc_has_elem(self->doc, ((nodetree_Element_Object *)key)->elem) ? 1 : 0;
-    }
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc == 0) {
-        return nodetree_doc_attr_has(self->doc, (const uint8_t *)k, (size_t)klen) ? 1 : 0;
-    }
-    return 0;
-}
-
-static PyObject *Document_sq_item(nodetree_Document_Object *self, Py_ssize_t index) {
-    return wrap_nodetree_child(nodetree_doc_child_get(self->doc, (ptrdiff_t)index));
-}
-
-static int Document_sq_ass_item(nodetree_Document_Object *self, Py_ssize_t index, PyObject *value) {
-    if (value == NULL) {
-        if (!nodetree_doc_child_del(self->doc, (ptrdiff_t)index)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
+        const char *ptr = PyUnicode_AsUTF8AndSize(obj, &len);
+        if (ptr == NULL) {
             return -1;
         }
+        out->tag = NODETREE_VAL_STR;
+        out->ptr = (void *)ptr;
+        out->len = (size_t)len;
         return 0;
     }
-
-    if (PyUnicode_Check(value) || PyBytes_Check(value)) {
-        PyErr_SetString(PyExc_TypeError, "Text nodes can only be added to an Element node.");
-        return -1;
-    }
-
-    if (PyObject_TypeCheck(value, &nodetree_Element_Type)) {
-        int rc = nodetree_doc_child_set_elem(
-            self->doc, (ptrdiff_t)index, ((nodetree_Element_Object *)value)->elem);
-        if (rc == -2) {
-            PyErr_SetString(PyExc_ValueError, "Document already contains a root Element");
+    if (PyBytes_Check(obj)) {
+        char *ptr = NULL;
+        Py_ssize_t len = 0;
+        if (PyBytes_AsStringAndSize(obj, &ptr, &len) < 0) {
             return -1;
         }
-        if (rc < 0) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
+        out->tag = NODETREE_VAL_BYTES;
+        out->ptr = (void *)ptr;
+        out->len = (size_t)len;
         return 0;
     }
-
-    if (PyObject_TypeCheck(value, &nodetree_Comment_Type)) {
-        if (!nodetree_doc_child_set_comment(
-                self->doc, (ptrdiff_t)index, ((nodetree_Comment_Object *)value)->comment)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
+    if (is_nodetree_instance(obj)) {
+        nodetree_Object *nobj = (nodetree_Object *)obj;
+        out->tag = NODETREE_VAL_OBJ;
+        out->ptr = nobj->handle;
+        out->type_def = nobj->def;
         return 0;
     }
-
-    if (PyObject_TypeCheck(value, &nodetree_PI_Type)) {
-        if (!nodetree_doc_child_set_pi(
-                self->doc, (ptrdiff_t)index, ((nodetree_PI_Object *)value)->pi)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    PyErr_SetString(PyExc_TypeError, "Unsupported XML type");
+    PyErr_SetString(PyExc_TypeError, "unsupported argument type");
     return -1;
 }
 
-static PyObject *Document_mp_subscript(nodetree_Document_Object *self, PyObject *key) {
-    if (PyIndex_Check(key)) {
-        Py_ssize_t idx = PyNumber_AsSsize_t(key, PyExc_IndexError);
-        if (idx == -1 && PyErr_Occurred()) {
-            return NULL;
-        }
-        return Document_sq_item(self, idx);
-    }
-
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
+static PyObject *result_to_py(NodetreeResult res) {
+    if (res.err != NODETREE_OK) {
+        set_py_error(res.err, res.msg);
         return NULL;
     }
-    if (rc == 0) {
-        NodetreeStr val = nodetree_doc_attr_get(self->doc, (const uint8_t *)k, (size_t)klen);
-        if (val.ptr == NULL) {
-            PyErr_SetObject(PyExc_KeyError, key);
+    switch (res.val.tag) {
+        case NODETREE_VAL_NONE:
+            Py_RETURN_NONE;
+        case NODETREE_VAL_BOOL:
+            return PyBool_FromLong(res.val.int_val != 0);
+        case NODETREE_VAL_INT:
+            return PyLong_FromSsize_t((Py_ssize_t)res.val.int_val);
+        case NODETREE_VAL_STR:
+            return str_from_val(res.val);
+        case NODETREE_VAL_OBJ: {
+            PyTypeObject *py_type = find_py_type(res.val.type_def);
+            if (py_type == NULL) {
+                if (res.val.type_def != NULL && res.val.type_def->free_fn != NULL) {
+                    res.val.type_def->free_fn(res.val.ptr);
+                }
+                PyErr_SetString(PyExc_RuntimeError, "unregistered nodetree type");
+                return NULL;
+            }
+            nodetree_Object *obj = (nodetree_Object *)py_type->tp_alloc(py_type, 0);
+            if (obj == NULL) {
+                if (res.val.type_def->free_fn != NULL) {
+                    res.val.type_def->free_fn(res.val.ptr);
+                }
+                return NULL;
+            }
+            obj->def = res.val.type_def;
+            obj->handle = res.val.ptr;
+            obj->stream = NULL;
+            return (PyObject *)obj;
+        }
+        default:
+            PyErr_SetString(PyExc_RuntimeError, "unsupported return value");
             return NULL;
-        }
-        return str_from_nodetree(val);
     }
-    PyErr_SetString(PyExc_TypeError, "Document subscript key must be an int or string");
-    return NULL;
 }
 
-static int Document_mp_ass_subscript(nodetree_Document_Object *self, PyObject *key, PyObject *value) {
-    if (PyIndex_Check(key)) {
-        Py_ssize_t idx = PyNumber_AsSsize_t(key, PyExc_IndexError);
-        if (idx == -1 && PyErr_Occurred()) {
-            return -1;
-        }
-        return Document_sq_ass_item(self, idx, value);
-    }
+/* ---- Generic type slots ---- */
 
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "Document subscript key must be an int or string");
-        return -1;
-    }
-
-    if (value == NULL) {
-        if (!nodetree_doc_attr_del(self->doc, (const uint8_t *)k, (size_t)klen)) {
-            PyErr_SetObject(PyExc_KeyError, key);
-            return -1;
-        }
-        return 0;
-    }
-
-    const char *v = NULL;
-    Py_ssize_t vlen = 0;
-    rc = extract_utf8(value, &v, &vlen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "attribute value must be a string");
-        return -1;
-    }
-
-    if (!nodetree_doc_attr_set(self->doc, (const uint8_t *)k, (size_t)klen,
-                               (const uint8_t *)v, (size_t)vlen)) {
-        PyErr_SetString(PyExc_KeyError, "Document has no root element");
-        return -1;
-    }
-    return 0;
-}
-
-static PySequenceMethods Document_as_sequence = {
-    .sq_length = (lenfunc)Document_sq_length,
-    .sq_item = (ssizeargfunc)Document_sq_item,
-    .sq_ass_item = (ssizeobjargproc)Document_sq_ass_item,
-    .sq_contains = (objobjproc)Document_sq_contains,
-};
-
-static PyMappingMethods Document_as_mapping = {
-    .mp_length = (lenfunc)Document_sq_length,
-    .mp_subscript = (binaryfunc)Document_mp_subscript,
-    .mp_ass_subscript = (objobjargproc)Document_mp_ass_subscript,
-};
-
-static PyObject *Document_append(nodetree_Document_Object *self, PyObject *item) {
-    if (PyUnicode_Check(item) || PyBytes_Check(item)) {
-        PyErr_SetString(PyExc_TypeError, "Text nodes can only be added to an Element node.");
+static PyObject *generic_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    const NodetreeTypeDef *def = find_type_def(type);
+    if (def == NULL || def->new_fn == NULL) {
+        PyErr_SetString(PyExc_TypeError, "cannot instantiate type");
         return NULL;
     }
-
-    if (PyObject_TypeCheck(item, &nodetree_Element_Type)) {
-        int rc = nodetree_doc_append_elem(self->doc, ((nodetree_Element_Object *)item)->elem);
-        if (rc == -2) {
-            PyErr_SetString(PyExc_ValueError, "Document already contains a root Element");
-            return NULL;
-        }
-        if (rc < 0) {
-            PyErr_SetString(PyExc_ValueError, "error appending Element");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    if (PyObject_TypeCheck(item, &nodetree_Comment_Type)) {
-        if (!nodetree_doc_append_comment(self->doc, ((nodetree_Comment_Object *)item)->comment)) {
-            PyErr_SetString(PyExc_ValueError, "error appending Comment");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    if (PyObject_TypeCheck(item, &nodetree_PI_Type)) {
-        if (!nodetree_doc_append_pi(self->doc, ((nodetree_PI_Object *)item)->pi)) {
-            PyErr_SetString(PyExc_ValueError, "error appending ProcessingInstruction");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    PyErr_SetString(PyExc_TypeError, "Unsupported XML type");
-    return NULL;
-}
-
-static PyObject *Document_pop(nodetree_Document_Object *self, PyObject *args) {
-    Py_ssize_t index = -1;
-    if (!PyArg_ParseTuple(args, "|n:pop", &index)) {
-        return NULL;
-    }
-    if (nodetree_doc_len(self->doc) == 0) {
-        PyErr_SetString(PyExc_IndexError, "pop from empty Document");
-        return NULL;
-    }
-    return wrap_nodetree_child(nodetree_doc_pop(self->doc, (ptrdiff_t)index));
-}
-
-static PyObject *Document_root_get(nodetree_Document_Object *self, void *closure) {
-    (void)closure;
-    NodetreeElement *root = nodetree_doc_root_get(self->doc);
-    if (root == NULL) {
-        Py_RETURN_NONE;
-    }
-    nodetree_Element_Object *obj =
-        (nodetree_Element_Object *)nodetree_Element_Type.tp_alloc(&nodetree_Element_Type, 0);
-    if (obj == NULL) {
-        nodetree_elem_free(root);
-        return NULL;
-    }
-    obj->elem = root;
-    return (PyObject *)obj;
-}
-
-static int Document_root_set(nodetree_Document_Object *self, PyObject *value, void *closure) {
-    (void)closure;
-    if (value == NULL || value == Py_None) {
-        nodetree_doc_root_set(self->doc, NULL);
-        return 0;
-    }
-    if (!PyObject_TypeCheck(value, &nodetree_Element_Type)) {
-        PyErr_SetString(PyExc_TypeError, "root attribute must be an Element");
-        return -1;
-    }
-    if (!nodetree_doc_root_set(self->doc, ((nodetree_Element_Object *)value)->elem)) {
-        PyErr_SetString(PyExc_ValueError, "failed to set Document.root");
-        return -1;
-    }
-    return 0;
-}
-
-static PyMethodDef Document_methods[] = {
-    {"append", (PyCFunction)Document_append, METH_O, NULL},
-    {"feed", (PyCFunction)Document_feed, METH_VARARGS, NULL},
-    {"pop", (PyCFunction)Document_pop, METH_VARARGS, NULL},
-    {NULL, NULL, 0, NULL}
-};
-
-static PyGetSetDef Document_getset[] = {
-    {"root", (getter)Document_root_get, (setter)Document_root_set, NULL, NULL},
-    {NULL, NULL, NULL, NULL, NULL}
-};
-
-static PyTypeObject nodetree_Document_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "nodetree.Document",
-    .tp_basicsize = sizeof(nodetree_Document_Object),
-    .tp_itemsize = 0,
-    .tp_dealloc = (destructor)Document_dealloc,
-    .tp_repr = (reprfunc)Document_str,
-    .tp_as_sequence = &Document_as_sequence,
-    .tp_as_mapping = &Document_as_mapping,
-    .tp_str = (reprfunc)Document_str,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_methods = Document_methods,
-    .tp_getset = Document_getset,
-    .tp_new = Document_new,
-};
-
-/* ---- Element ---- */
-
-static PyObject *Element_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
-    const char *name = NULL;
-    Py_ssize_t name_len = 0;
-
     if (kwds != NULL && PyDict_GET_SIZE(kwds) != 0) {
-        PyErr_SetString(PyExc_TypeError, "Element() takes no keyword arguments");
-        return NULL;
-    }
-    if (!PyArg_ParseTuple(args, "s#:Element", &name, &name_len)) {
+        PyErr_Format(PyExc_TypeError, "%s() takes no keyword arguments", def->name);
         return NULL;
     }
 
-    nodetree_Element_Object *self =
-        (nodetree_Element_Object *)type->tp_alloc(type, 0);
+    Py_ssize_t argc = PyTuple_GET_SIZE(args);
+    if (argc > MAX_CALL_ARGS) {
+        PyErr_SetString(PyExc_TypeError, "too many arguments");
+        return NULL;
+    }
+
+    NodetreeVal argv[MAX_CALL_ARGS];
+    PyObject *owned_content = NULL;
+    PyObject *stream_ref = NULL;
+
+    if (def->accepts_stream && argc == 1) {
+        PyObject *arg = PyTuple_GET_ITEM(args, 0);
+        if (arg != Py_None && !PyUnicode_Check(arg) && !PyBytes_Check(arg) &&
+            PyObject_HasAttrString(arg, "read")) {
+            if (PyObject_HasAttrString(arg, "at_eof")) {
+                memset(&argv[0], 0, sizeof(argv[0]));
+                argv[0].tag = NODETREE_VAL_STREAM;
+                stream_ref = Py_NewRef(arg);
+            } else {
+                owned_content = PyObject_CallMethod(arg, "read", NULL);
+                if (owned_content == NULL) {
+                    return NULL;
+                }
+                if (!PyUnicode_Check(owned_content) && !PyBytes_Check(owned_content)) {
+                    Py_DECREF(owned_content);
+                    PyErr_SetString(PyExc_TypeError, "stream.read() must return str or bytes");
+                    return NULL;
+                }
+                if (py_to_val(owned_content, &argv[0]) < 0) {
+                    Py_DECREF(owned_content);
+                    return NULL;
+                }
+            }
+            goto call_new;
+        }
+    }
+
+    for (Py_ssize_t i = 0; i < argc; i++) {
+        if (py_to_val(PyTuple_GET_ITEM(args, i), &argv[i]) < 0) {
+            return NULL;
+        }
+    }
+
+call_new:;
+    NodetreeResult res = def->new_fn((size_t)argc, argc > 0 ? argv : NULL);
+    Py_XDECREF(owned_content);
+    if (res.err != NODETREE_OK) {
+        Py_XDECREF(stream_ref);
+        set_py_error(res.err, res.msg);
+        return NULL;
+    }
+
+    nodetree_Object *self = (nodetree_Object *)type->tp_alloc(type, 0);
     if (self == NULL) {
+        Py_XDECREF(stream_ref);
+        if (def->free_fn != NULL) {
+            def->free_fn(res.val.ptr);
+        }
         return NULL;
     }
-
-    self->elem = nodetree_elem_new((const uint8_t *)name, (size_t)name_len);
-    if (self->elem == NULL) {
-        Py_DECREF(self);
-        PyErr_SetString(PyExc_ValueError, "invalid element name");
-        return NULL;
-    }
-
+    self->def = def;
+    self->handle = res.val.ptr;
+    self->stream = stream_ref;
     return (PyObject *)self;
 }
 
-static void Element_dealloc(nodetree_Element_Object *self) {
-    nodetree_elem_free(self->elem);
-    self->elem = NULL;
-    Py_TYPE(self)->tp_free((PyObject *)self);
+static void generic_dealloc(nodetree_Object *self) {
+    Py_CLEAR(self->stream);
+    if (self->handle != NULL && self->def != NULL && self->def->free_fn != NULL) {
+        self->def->free_fn(self->handle);
+        self->handle = NULL;
+    }
+    PyTypeObject *tp = Py_TYPE(self);
+    tp->tp_free((PyObject *)self);
 }
 
-static PyObject *Element_str(nodetree_Element_Object *self) {
-    return str_from_nodetree(nodetree_elem_to_xml(self->elem));
+static PyObject *generic_str(nodetree_Object *self) {
+    if (self->def == NULL || self->def->str_fn == NULL) {
+        return PyUnicode_FromFormat("<%s object at %p>", Py_TYPE(self)->tp_name, self);
+    }
+    return result_to_py(self->def->str_fn(self->handle));
 }
 
-static Py_ssize_t Element_sq_length(nodetree_Element_Object *self) {
-    return (Py_ssize_t)nodetree_elem_len(self->elem);
+static Py_ssize_t generic_len(nodetree_Object *self) {
+    if (self->def == NULL || self->def->len_fn == NULL) {
+        PyErr_SetString(PyExc_TypeError, "object has no len()");
+        return -1;
+    }
+    return (Py_ssize_t)self->def->len_fn(self->handle);
 }
 
-static PyObject *Element_append(nodetree_Element_Object *self, PyObject *item) {
-    const char *text = NULL;
-    Py_ssize_t len = 0;
-    int rc = extract_utf8(item, &text, &len);
-    if (rc < 0) {
+static int generic_contains(nodetree_Object *self, PyObject *key) {
+    if (self->def == NULL || self->def->contains_fn == NULL) {
+        PyErr_SetString(PyExc_TypeError, "argument is not iterable");
+        return -1;
+    }
+    NodetreeVal k;
+    if (py_to_val(key, &k) < 0) {
+        PyErr_Clear();
+        return 0;
+    }
+    NodetreeResult res = self->def->contains_fn(self->handle, &k);
+    if (res.err != NODETREE_OK) {
+        set_py_error(res.err, res.msg);
+        return -1;
+    }
+    return res.val.int_val != 0 ? 1 : 0;
+}
+
+static PyObject *generic_sq_item(nodetree_Object *self, Py_ssize_t index) {
+    NodetreeVal k = {.tag = NODETREE_VAL_INT, .int_val = (ptrdiff_t)index};
+    return result_to_py(self->def->getitem_fn(self->handle, &k));
+}
+
+static int generic_sq_ass_item(nodetree_Object *self, Py_ssize_t index, PyObject *value) {
+    NodetreeVal k = {.tag = NODETREE_VAL_INT, .int_val = (ptrdiff_t)index};
+    NodetreeVal v;
+    NodetreeVal *vp = NULL;
+    if (value != NULL) {
+        if (py_to_val(value, &v) < 0) {
+            return -1;
+        }
+        vp = &v;
+    }
+    NodetreeResult res = self->def->setitem_fn(self->handle, &k, vp);
+    if (res.err != NODETREE_OK) {
+        set_py_error(res.err, res.msg);
+        return -1;
+    }
+    return 0;
+}
+
+static PyObject *generic_mp_subscript(nodetree_Object *self, PyObject *key) {
+    NodetreeVal k;
+    if (py_to_val(key, &k) < 0) {
         return NULL;
     }
-    if (rc == 0) {
-        if (!nodetree_elem_append_text(self->elem, (const uint8_t *)text, (size_t)len)) {
-            PyErr_SetString(PyExc_ValueError, "error appending text node");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    if (PyObject_TypeCheck(item, &nodetree_Element_Type)) {
-        nodetree_Element_Object *child = (nodetree_Element_Object *)item;
-        if (!nodetree_elem_append_elem(self->elem, child->elem)) {
-            PyErr_SetString(PyExc_ValueError, "error appending Element");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    if (PyObject_TypeCheck(item, &nodetree_Comment_Type)) {
-        if (!nodetree_elem_append_comment(self->elem, ((nodetree_Comment_Object *)item)->comment)) {
-            PyErr_SetString(PyExc_ValueError, "error appending Comment");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    if (PyObject_TypeCheck(item, &nodetree_PI_Type)) {
-        if (!nodetree_elem_append_pi(self->elem, ((nodetree_PI_Object *)item)->pi)) {
-            PyErr_SetString(PyExc_ValueError, "error appending ProcessingInstruction");
-            return NULL;
-        }
-        Py_RETURN_NONE;
-    }
-
-    PyErr_SetString(PyExc_TypeError, "Unsupported XML type");
-    return NULL;
+    return result_to_py(self->def->getitem_fn(self->handle, &k));
 }
 
-static PyObject *Element_pop(nodetree_Element_Object *self, PyObject *args) {
-    Py_ssize_t index = -1;
-    if (!PyArg_ParseTuple(args, "|n:pop", &index)) {
-        return NULL;
+static int generic_mp_ass_subscript(nodetree_Object *self, PyObject *key, PyObject *value) {
+    NodetreeVal k;
+    if (py_to_val(key, &k) < 0) {
+        return -1;
     }
-    if (nodetree_elem_len(self->elem) == 0) {
-        PyErr_SetString(PyExc_IndexError, "pop from empty Element");
-        return NULL;
+    NodetreeVal v;
+    NodetreeVal *vp = NULL;
+    if (value != NULL) {
+        if (py_to_val(value, &v) < 0) {
+            return -1;
+        }
+        vp = &v;
     }
-    return wrap_nodetree_child(nodetree_elem_pop(self->elem, (ptrdiff_t)index));
+    NodetreeResult res = self->def->setitem_fn(self->handle, &k, vp);
+    if (res.err != NODETREE_OK) {
+        set_py_error(res.err, res.msg);
+        return -1;
+    }
+    return 0;
 }
 
-static PyObject *Element_name_get(nodetree_Element_Object *self, void *closure) {
+static PyObject *generic_prop_get(nodetree_Object *self, void *closure) {
+    const NodetreePropDef *prop = (const NodetreePropDef *)closure;
+    if (prop->get == NULL) {
+        PyErr_SetString(PyExc_AttributeError, "unreadable attribute");
+        return NULL;
+    }
+    return result_to_py(prop->get(self->handle));
+}
+
+static int generic_prop_set(nodetree_Object *self, PyObject *value, void *closure) {
+    const NodetreePropDef *prop = (const NodetreePropDef *)closure;
+    if (prop->set == NULL) {
+        PyErr_SetString(PyExc_AttributeError, "read-only attribute");
+        return -1;
+    }
+    NodetreeVal v;
+    NodetreeVal *vp = NULL;
+    if (value != NULL) {
+        if (py_to_val(value, &v) < 0) {
+            return -1;
+        }
+        vp = &v;
+    }
+    NodetreeResult res = prop->set(self->handle, vp);
+    if (res.err != NODETREE_OK) {
+        set_py_error(res.err, res.msg);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- Generic method descriptor ---- */
+
+typedef struct {
+    PyObject_HEAD
+    const NodetreeMethodDef *def;
+} nodetree_MethodDescr;
+
+static PyObject *method_descr_get(nodetree_MethodDescr *descr, PyObject *obj, PyObject *type) {
+    (void)type;
+    if (obj == NULL || obj == Py_None) {
+        return Py_NewRef((PyObject *)descr);
+    }
+    return PyMethod_New((PyObject *)descr, obj);
+}
+
+static PyObject *method_descr_call(nodetree_MethodDescr *descr, PyObject *args, PyObject *kwds) {
+    if (kwds != NULL && PyDict_GET_SIZE(kwds) != 0) {
+        PyErr_Format(PyExc_TypeError, "%s() takes no keyword arguments", descr->def->name);
+        return NULL;
+    }
+    Py_ssize_t total = PyTuple_GET_SIZE(args);
+    if (total < 1) {
+        PyErr_Format(PyExc_TypeError, "%s() missing self argument", descr->def->name);
+        return NULL;
+    }
+    PyObject *self_obj = PyTuple_GET_ITEM(args, 0);
+    if (!is_nodetree_instance(self_obj)) {
+        PyErr_SetString(PyExc_TypeError, "invalid self argument");
+        return NULL;
+    }
+    nodetree_Object *self = (nodetree_Object *)self_obj;
+    Py_ssize_t argc = total - 1;
+    if (argc > MAX_CALL_ARGS) {
+        PyErr_SetString(PyExc_TypeError, "too many arguments");
+        return NULL;
+    }
+    NodetreeVal argv[MAX_CALL_ARGS];
+    for (Py_ssize_t i = 0; i < argc; i++) {
+        if (py_to_val(PyTuple_GET_ITEM(args, i + 1), &argv[i]) < 0) {
+            return NULL;
+        }
+    }
+    return result_to_py(descr->def->func(self->handle, (size_t)argc, argc > 0 ? argv : NULL));
+}
+
+static PyObject *method_descr_doc(nodetree_MethodDescr *descr, void *closure) {
     (void)closure;
-    return str_from_nodetree(nodetree_elem_name_get(self->elem));
+    if (descr->def->doc == NULL) {
+        Py_RETURN_NONE;
+    }
+    return PyUnicode_FromString(descr->def->doc);
 }
 
-static int Element_name_set(nodetree_Element_Object *self, PyObject *value, void *closure) {
+static PyObject *method_descr_name(nodetree_MethodDescr *descr, void *closure) {
     (void)closure;
-    if (value == NULL) {
-        PyErr_SetString(PyExc_AttributeError, "cannot delete name attribute");
-        return -1;
-    }
-
-    const char *text = NULL;
-    Py_ssize_t len = 0;
-    int rc = extract_utf8(value, &text, &len);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "name attribute must be a string");
-        return -1;
-    }
-
-    if (!nodetree_elem_name_set(self->elem, (const uint8_t *)text, (size_t)len)) {
-        PyErr_SetString(PyExc_ValueError, "invalid element name");
-        return -1;
-    }
-    return 0;
+    return PyUnicode_FromString(descr->def->name);
 }
 
-static int Element_sq_contains(nodetree_Element_Object *self, PyObject *key) {
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc == 0) {
-        return nodetree_elem_attr_has(self->elem, (const uint8_t *)k, (size_t)klen) ? 1 : 0;
-    }
-    return 0;
-}
-
-static PyObject *Element_sq_item(nodetree_Element_Object *self, Py_ssize_t index) {
-    return wrap_nodetree_child(nodetree_elem_child_get(self->elem, (ptrdiff_t)index));
-}
-
-static int Element_sq_ass_item(nodetree_Element_Object *self, Py_ssize_t index, PyObject *value) {
-    if (value == NULL) {
-        if (!nodetree_elem_child_del(self->elem, (ptrdiff_t)index)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    const char *text = NULL;
-    Py_ssize_t len = 0;
-    int rc = extract_utf8(value, &text, &len);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc == 0) {
-        if (!nodetree_elem_child_set_text(
-                self->elem, (ptrdiff_t)index, (const uint8_t *)text, (size_t)len)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    if (PyObject_TypeCheck(value, &nodetree_Element_Type)) {
-        if (!nodetree_elem_child_set_elem(
-                self->elem, (ptrdiff_t)index, ((nodetree_Element_Object *)value)->elem)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    if (PyObject_TypeCheck(value, &nodetree_Comment_Type)) {
-        if (!nodetree_elem_child_set_comment(
-                self->elem, (ptrdiff_t)index, ((nodetree_Comment_Object *)value)->comment)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    if (PyObject_TypeCheck(value, &nodetree_PI_Type)) {
-        if (!nodetree_elem_child_set_pi(
-                self->elem, (ptrdiff_t)index, ((nodetree_PI_Object *)value)->pi)) {
-            PyErr_SetString(PyExc_IndexError, "child index out of range");
-            return -1;
-        }
-        return 0;
-    }
-
-    PyErr_SetString(PyExc_TypeError, "Unsupported XML type");
-    return -1;
-}
-
-static PyObject *Element_mp_subscript(nodetree_Element_Object *self, PyObject *key) {
-    if (PyIndex_Check(key)) {
-        Py_ssize_t idx = PyNumber_AsSsize_t(key, PyExc_IndexError);
-        if (idx == -1 && PyErr_Occurred()) {
-            return NULL;
-        }
-        return Element_sq_item(self, idx);
-    }
-
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
-        return NULL;
-    }
-    if (rc == 0) {
-        NodetreeStr val = nodetree_elem_attr_get(self->elem, (const uint8_t *)k, (size_t)klen);
-        if (val.ptr == NULL) {
-            PyErr_SetObject(PyExc_KeyError, key);
-            return NULL;
-        }
-        return str_from_nodetree(val);
-    }
-    PyErr_SetString(PyExc_TypeError, "Element subscript key must be an int or string");
-    return NULL;
-}
-
-static int Element_mp_ass_subscript(nodetree_Element_Object *self, PyObject *key, PyObject *value) {
-    if (PyIndex_Check(key)) {
-        Py_ssize_t idx = PyNumber_AsSsize_t(key, PyExc_IndexError);
-        if (idx == -1 && PyErr_Occurred()) {
-            return -1;
-        }
-        return Element_sq_ass_item(self, idx, value);
-    }
-
-    const char *k = NULL;
-    Py_ssize_t klen = 0;
-    int rc = extract_utf8(key, &k, &klen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "Element subscript key must be an int or string");
-        return -1;
-    }
-
-    if (value == NULL) {
-        if (!nodetree_elem_attr_del(self->elem, (const uint8_t *)k, (size_t)klen)) {
-            PyErr_SetObject(PyExc_KeyError, key);
-            return -1;
-        }
-        return 0;
-    }
-
-    const char *v = NULL;
-    Py_ssize_t vlen = 0;
-    rc = extract_utf8(value, &v, &vlen);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "attribute value must be a string");
-        return -1;
-    }
-
-    if (!nodetree_elem_attr_set(self->elem, (const uint8_t *)k, (size_t)klen,
-                                (const uint8_t *)v, (size_t)vlen)) {
-        PyErr_SetString(PyExc_ValueError, "invalid attribute name or value");
-        return -1;
-    }
-    return 0;
-}
-
-static PySequenceMethods Element_as_sequence = {
-    .sq_length = (lenfunc)Element_sq_length,
-    .sq_item = (ssizeargfunc)Element_sq_item,
-    .sq_ass_item = (ssizeobjargproc)Element_sq_ass_item,
-    .sq_contains = (objobjproc)Element_sq_contains,
-};
-
-static PyMappingMethods Element_as_mapping = {
-    .mp_length = (lenfunc)Element_sq_length,
-    .mp_subscript = (binaryfunc)Element_mp_subscript,
-    .mp_ass_subscript = (objobjargproc)Element_mp_ass_subscript,
-};
-
-static PyMethodDef Element_methods[] = {
-    {"append", (PyCFunction)Element_append, METH_O, NULL},
-    {"pop", (PyCFunction)Element_pop, METH_VARARGS, NULL},
-    {NULL, NULL, 0, NULL}
-};
-
-static PyGetSetDef Element_getset[] = {
-    {"name", (getter)Element_name_get, (setter)Element_name_set, NULL, NULL},
+static PyGetSetDef method_descr_getset[] = {
+    {"__doc__", (getter)method_descr_doc, NULL, NULL, NULL},
+    {"__name__", (getter)method_descr_name, NULL, NULL, NULL},
     {NULL, NULL, NULL, NULL, NULL}
 };
 
-static PyTypeObject nodetree_Element_Type = {
+static PyTypeObject nodetree_MethodDescr_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "nodetree.Element",
-    .tp_basicsize = sizeof(nodetree_Element_Object),
-    .tp_itemsize = 0,
-    .tp_dealloc = (destructor)Element_dealloc,
-    .tp_repr = (reprfunc)Element_str,
-    .tp_as_sequence = &Element_as_sequence,
-    .tp_as_mapping = &Element_as_mapping,
-    .tp_str = (reprfunc)Element_str,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_methods = Element_methods,
-    .tp_getset = Element_getset,
-    .tp_new = Element_new,
+    .tp_name = "nodetree._MethodDescriptor",
+    .tp_basicsize = sizeof(nodetree_MethodDescr),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_descr_get = (descrgetfunc)method_descr_get,
+    .tp_call = (ternaryfunc)method_descr_call,
+    .tp_getset = method_descr_getset,
 };
 
-/* ---- Comment ---- */
+/* ---- Type & module builders ---- */
 
-static PyObject *Comment_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
-    const char *content = NULL;
-    Py_ssize_t len = 0;
+static PyTypeObject *build_type(const NodetreeTypeDef *def) {
+    PyType_Slot slots[16];
+    size_t n = 0;
 
-    if (kwds != NULL && PyDict_GET_SIZE(kwds) != 0) {
-        PyErr_SetString(PyExc_TypeError, "Comment() takes no keyword arguments");
+    if (def->doc != NULL) {
+        slots[n++] = (PyType_Slot){Py_tp_doc, (void *)def->doc};
+    }
+    if (def->new_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_tp_new, (void *)generic_new};
+    }
+    slots[n++] = (PyType_Slot){Py_tp_dealloc, (void *)generic_dealloc};
+    if (def->str_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_tp_str, (void *)generic_str};
+        slots[n++] = (PyType_Slot){Py_tp_repr, (void *)generic_str};
+    }
+    if (def->len_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_sq_length, (void *)generic_len};
+        slots[n++] = (PyType_Slot){Py_mp_length, (void *)generic_len};
+    }
+    if (def->contains_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_sq_contains, (void *)generic_contains};
+    }
+    if (def->getitem_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_sq_item, (void *)generic_sq_item};
+        slots[n++] = (PyType_Slot){Py_mp_subscript, (void *)generic_mp_subscript};
+    }
+    if (def->setitem_fn != NULL) {
+        slots[n++] = (PyType_Slot){Py_sq_ass_item, (void *)generic_sq_ass_item};
+        slots[n++] = (PyType_Slot){Py_mp_ass_subscript, (void *)generic_mp_ass_subscript};
+    }
+
+    PyGetSetDef *getset = NULL;
+    if (def->props != NULL && def->props[0].name != NULL) {
+        size_t prop_count = 0;
+        while (def->props[prop_count].name != NULL) {
+            prop_count++;
+        }
+        getset = calloc(prop_count + 1, sizeof(PyGetSetDef));
+        if (getset == NULL) {
+            PyErr_NoMemory();
+            return NULL;
+        }
+        for (size_t i = 0; i < prop_count; i++) {
+            getset[i].name = def->props[i].name;
+            getset[i].get = def->props[i].get != NULL ? (getter)generic_prop_get : NULL;
+            getset[i].set = def->props[i].set != NULL ? (setter)generic_prop_set : NULL;
+            getset[i].doc = def->props[i].doc;
+            getset[i].closure = (void *)&def->props[i];
+        }
+        slots[n++] = (PyType_Slot){Py_tp_getset, getset};
+    }
+    slots[n++] = (PyType_Slot){0, NULL};
+
+    PyType_Spec spec = {
+        .name = def->full_name,
+        .basicsize = sizeof(nodetree_Object),
+        .itemsize = 0,
+        .flags = Py_TPFLAGS_DEFAULT,
+        .slots = slots,
+    };
+
+    PyTypeObject *py_type = (PyTypeObject *)PyType_FromSpec(&spec);
+    if (py_type == NULL) {
+        free(getset);
         return NULL;
     }
-    if (!PyArg_ParseTuple(args, "s#:Comment", &content, &len)) {
-        return NULL;
-    }
-
-    nodetree_Comment_Object *self =
-        (nodetree_Comment_Object *)type->tp_alloc(type, 0);
-    if (self == NULL) {
-        return NULL;
-    }
-
-    self->comment = nodetree_comment_new((const uint8_t *)content, (size_t)len);
-    if (self->comment == NULL) {
-        Py_DECREF(self);
-        return PyErr_NoMemory();
-    }
-
-    return (PyObject *)self;
-}
-
-static void Comment_dealloc(nodetree_Comment_Object *self) {
-    nodetree_comment_free(self->comment);
-    self->comment = NULL;
-    Py_TYPE(self)->tp_free((PyObject *)self);
-}
-
-static PyObject *Comment_str(nodetree_Comment_Object *self) {
-    return str_from_nodetree(nodetree_comment_to_xml(self->comment));
-}
-
-static PyTypeObject nodetree_Comment_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "nodetree.Comment",
-    .tp_basicsize = sizeof(nodetree_Comment_Object),
-    .tp_itemsize = 0,
-    .tp_dealloc = (destructor)Comment_dealloc,
-    .tp_repr = (reprfunc)Comment_str,
-    .tp_str = (reprfunc)Comment_str,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_new = Comment_new,
-};
-
-/* ---- ProcessingInstruction ---- */
-
-static PyObject *PI_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
-    const char *name = NULL;
-    Py_ssize_t name_len = 0;
-    const char *content = NULL;
-    Py_ssize_t content_len = 0;
-
-    if (kwds != NULL && PyDict_GET_SIZE(kwds) != 0) {
-        PyErr_SetString(PyExc_TypeError, "ProcessingInstruction() takes no keyword arguments");
-        return NULL;
-    }
-    if (!PyArg_ParseTuple(args, "s#|z#:ProcessingInstruction",
-                          &name, &name_len, &content, &content_len)) {
-        return NULL;
-    }
-
-    nodetree_PI_Object *self =
-        (nodetree_PI_Object *)type->tp_alloc(type, 0);
-    if (self == NULL) {
-        return NULL;
-    }
-
-    self->pi = nodetree_pi_new((const uint8_t *)name, (size_t)name_len,
-                              (const uint8_t *)content, (size_t)content_len);
-    if (self->pi == NULL) {
-        Py_DECREF(self);
-        PyErr_SetString(PyExc_ValueError, "invalid processing instruction");
+    if (register_type_mapping(def, py_type) < 0) {
+        Py_DECREF(py_type);
         return NULL;
     }
 
-    return (PyObject *)self;
+    if (def->methods != NULL) {
+        for (size_t i = 0; def->methods[i].name != NULL; i++) {
+            nodetree_MethodDescr *descr =
+                PyObject_New(nodetree_MethodDescr, &nodetree_MethodDescr_Type);
+            if (descr == NULL) {
+                return NULL;
+            }
+            descr->def = &def->methods[i];
+            if (PyDict_SetItemString(py_type->tp_dict, def->methods[i].name, (PyObject *)descr) < 0) {
+                Py_DECREF(descr);
+                return NULL;
+            }
+            Py_DECREF(descr);
+        }
+        PyType_Modified(py_type);
+    }
+
+    return py_type;
 }
 
-static void PI_dealloc(nodetree_PI_Object *self) {
-    nodetree_pi_free(self->pi);
-    self->pi = NULL;
-    Py_TYPE(self)->tp_free((PyObject *)self);
+static PyObject *build_module(const NodetreeModuleDef *def) {
+    PyModuleDef *mdef = calloc(1, sizeof(PyModuleDef));
+    if (mdef == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    *mdef = (PyModuleDef){
+        PyModuleDef_HEAD_INIT,
+        .m_name = def->full_name,
+        .m_doc = def->doc,
+        .m_size = 0,
+        .m_methods = NULL,
+    };
+
+    PyObject *mod = PyModule_Create(mdef);
+    if (mod == NULL) {
+        free(mdef);
+        return NULL;
+    }
+
+    if (def->types != NULL) {
+        for (size_t i = 0; def->types[i] != NULL; i++) {
+            PyTypeObject *py_type = build_type(def->types[i]);
+            if (py_type == NULL) {
+                Py_DECREF(mod);
+                return NULL;
+            }
+            if (PyModule_AddObjectRef(mod, def->types[i]->name, (PyObject *)py_type) < 0) {
+                Py_DECREF(py_type);
+                Py_DECREF(mod);
+                return NULL;
+            }
+            Py_DECREF(py_type);
+        }
+    }
+
+    if (def->submodules != NULL && def->submodules[0] != NULL) {
+        PyObject *path = PyList_New(0);
+        if (path == NULL || PyModule_AddObject(mod, "__path__", path) < 0) {
+            Py_XDECREF(path);
+            Py_DECREF(mod);
+            return NULL;
+        }
+        if (PyModule_AddStringConstant(mod, "__package__", def->full_name) < 0) {
+            Py_DECREF(mod);
+            return NULL;
+        }
+
+        PyObject *sys_modules = PyImport_GetModuleDict();
+        if (sys_modules == NULL) {
+            Py_DECREF(mod);
+            return NULL;
+        }
+        for (size_t i = 0; def->submodules[i] != NULL; i++) {
+            const NodetreeModuleDef *subdef = def->submodules[i];
+            PyObject *submod = build_module(subdef);
+            if (submod == NULL) {
+                Py_DECREF(mod);
+                return NULL;
+            }
+            if (PyDict_SetItemString(sys_modules, subdef->full_name, submod) < 0 ||
+                PyModule_AddObjectRef(mod, subdef->name, submod) < 0) {
+                Py_DECREF(submod);
+                Py_DECREF(mod);
+                return NULL;
+            }
+            Py_DECREF(submod);
+        }
+    }
+
+    return mod;
 }
-
-static PyObject *PI_str(nodetree_PI_Object *self) {
-    return str_from_nodetree(nodetree_pi_to_xml(self->pi));
-}
-
-static PyObject *PI_name_get(nodetree_PI_Object *self, void *closure) {
-    (void)closure;
-    return str_from_nodetree(nodetree_pi_name_get(self->pi));
-}
-
-static int PI_name_set(nodetree_PI_Object *self, PyObject *value, void *closure) {
-    (void)closure;
-    if (value == NULL) {
-        PyErr_SetString(PyExc_AttributeError, "cannot delete name property");
-        return -1;
-    }
-
-    const char *text = NULL;
-    Py_ssize_t len = 0;
-    int rc = extract_utf8(value, &text, &len);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "name property must be a string");
-        return -1;
-    }
-
-    if (!nodetree_pi_name_set(self->pi, (const uint8_t *)text, (size_t)len)) {
-        PyErr_SetString(PyExc_ValueError, "invalid processing instruction name");
-        return -1;
-    }
-    return 0;
-}
-
-static PyObject *PI_content_get(nodetree_PI_Object *self, void *closure) {
-    (void)closure;
-    NodetreeStr content = nodetree_pi_content_get(self->pi);
-    if (content.ptr == NULL) {
-        Py_RETURN_NONE;
-    }
-    return str_from_nodetree(content);
-}
-
-static int PI_content_set(nodetree_PI_Object *self, PyObject *value, void *closure) {
-    (void)closure;
-    if (value == NULL || value == Py_None) {
-        nodetree_pi_content_set(self->pi, NULL, 0);
-        return 0;
-    }
-
-    const char *text = NULL;
-    Py_ssize_t len = 0;
-    int rc = extract_utf8(value, &text, &len);
-    if (rc < 0) {
-        return -1;
-    }
-    if (rc > 0) {
-        PyErr_SetString(PyExc_TypeError, "content must be a string");
-        return -1;
-    }
-
-    if (!nodetree_pi_content_set(self->pi, (const uint8_t *)text, (size_t)len)) {
-        PyErr_SetString(PyExc_ValueError, "invalid processing instruction content");
-        return -1;
-    }
-    return 0;
-}
-
-static PyGetSetDef PI_getset[] = {
-    {"content", (getter)PI_content_get, (setter)PI_content_set, NULL, NULL},
-    {"name", (getter)PI_name_get, (setter)PI_name_set, NULL, NULL},
-    {NULL, NULL, NULL, NULL, NULL}
-};
-
-static PyTypeObject nodetree_PI_Type = {
-    PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "nodetree.ProcessingInstruction",
-    .tp_basicsize = sizeof(nodetree_PI_Object),
-    .tp_itemsize = 0,
-    .tp_dealloc = (destructor)PI_dealloc,
-    .tp_repr = (reprfunc)PI_str,
-    .tp_str = (reprfunc)PI_str,
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_getset = PI_getset,
-    .tp_new = PI_new,
-};
-
-/* ---- Module ---- */
-
-static PyMethodDef nodetree_methods[] = {
-    {NULL, NULL, 0, NULL}
-};
-
-static struct PyModuleDef nodetree_module = {
-    PyModuleDef_HEAD_INIT,
-    .m_name = "nodetree",
-    .m_doc = NULL,
-    .m_size = 0,
-    .m_methods = nodetree_methods,
-};
 
 PyMODINIT_FUNC PyInit_nodetree(void) {
-    nodetree_Document_Type.tp_doc = nodetree_doc_doc();
-    Document_methods[0].ml_doc = nodetree_doc_append_doc();
-    Document_methods[1].ml_doc = nodetree_doc_feed_doc();
-    Document_methods[2].ml_doc = nodetree_doc_pop_doc();
-    Document_getset[0].doc = nodetree_doc_root_doc();
-    if (PyType_Ready(&nodetree_Document_Type) < 0) {
+    if (PyType_Ready(&nodetree_MethodDescr_Type) < 0) {
         return NULL;
     }
-
-    nodetree_Element_Type.tp_doc = nodetree_elem_doc();
-    Element_methods[0].ml_doc = nodetree_elem_append_doc();
-    Element_methods[1].ml_doc = nodetree_elem_pop_doc();
-    Element_getset[0].doc = nodetree_elem_name_doc();
-    if (PyType_Ready(&nodetree_Element_Type) < 0) {
-        return NULL;
-    }
-
-    nodetree_Comment_Type.tp_doc = nodetree_comment_doc();
-    if (PyType_Ready(&nodetree_Comment_Type) < 0) {
-        return NULL;
-    }
-
-    nodetree_PI_Type.tp_doc = nodetree_pi_doc();
-    PI_getset[0].doc = nodetree_pi_content_doc();
-    PI_getset[1].doc = nodetree_pi_name_doc();
-    if (PyType_Ready(&nodetree_PI_Type) < 0) {
-        return NULL;
-    }
-
-    nodetree_module.m_doc = nodetree_doc();
-    PyObject *module = PyModule_Create(&nodetree_module);
+    const NodetreeModuleDef *root_def = nodetree_root_module();
+    PyObject *module = build_module(root_def);
     if (module == NULL) {
         return NULL;
     }
-
     if (PyModule_AddStringConstant(module, "__credits__", nodetree_credits()) < 0 ||
-        PyModule_AddStringConstant(module, "__version__", nodetree_version()) < 0 ||
-        PyModule_AddType(module, &nodetree_Document_Type) < 0 ||
-        PyModule_AddType(module, &nodetree_Element_Type) < 0 ||
-        PyModule_AddType(module, &nodetree_Comment_Type) < 0 ||
-        PyModule_AddType(module, &nodetree_PI_Type) < 0) {
+        PyModule_AddStringConstant(module, "__version__", nodetree_version()) < 0) {
         Py_DECREF(module);
         return NULL;
     }
-
     return module;
 }

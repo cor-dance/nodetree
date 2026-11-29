@@ -8,10 +8,12 @@ use core::str;
 
 use exi::dom::{NodeId, NodeKind};
 
-use crate::Comment::NodetreeComment;
-use crate::Document::{NodetreeDoc, NodetreeDocInner, NodetreeStr};
-use crate::Element::NodetreeElement;
-use crate::ProcessingInstruction::NodetreePI;
+use crate::ffi::{NodetreeErr, NodetreeResult, NodetreeVal};
+
+use super::Comment::NodetreeComment;
+use super::Document::{NodetreeDoc, NodetreeDocInner, NodetreeStr};
+use super::Element::NodetreeElement;
+use super::ProcessingInstruction::NodetreePI;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -603,4 +605,24 @@ pub unsafe extern "C" fn nodetree_elem_pop(
         return NodetreeChild::missing();
     };
     pop_child(&elem.doc, elem.node, index)
+}
+
+/// Converts a [`NodetreeChild`] into a [`NodetreeResult`] for descriptor callbacks.
+pub(crate) fn child_to_result(child: NodetreeChild) -> NodetreeResult {
+    match child.kind {
+        NodetreeNodeKind::Element => {
+            NodetreeResult::ok(NodetreeVal::obj(child.ptr, &super::Element::TYPE_DEF))
+        }
+        NodetreeNodeKind::Comment => {
+            NodetreeResult::ok(NodetreeVal::obj(child.ptr, &super::Comment::TYPE_DEF))
+        }
+        NodetreeNodeKind::ProcessingInstruction => NodetreeResult::ok(NodetreeVal::obj(
+            child.ptr,
+            &super::ProcessingInstruction::TYPE_DEF,
+        )),
+        NodetreeNodeKind::Text => NodetreeResult::ok(NodetreeVal::from_str(child.text)),
+        NodetreeNodeKind::Missing => {
+            NodetreeResult::err(NodetreeErr::IndexError, b"child index out of range\0")
+        }
+    }
 }
