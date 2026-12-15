@@ -11,7 +11,9 @@ LLMs for efficiency.
 - `nodetree` *is* the ORM layer: one flat Python module, no `sax`, `dom` or `orm`
   submodules. The public API follows NodeTree 0.3 (https://pypi.org/project/NodeTree/):
   `nodetree.Document`, `nodetree.Element`, `nodetree.Comment`,
-  `nodetree.ProcessingInstruction`.
+  `nodetree.ProcessingInstruction`. The rest of the API may change freely from 0.3
+  as long as these four stay. NodeTree 0.3's `nodetree.Stream` is not coming back:
+  streams are read with asyncio through `Document.feed()`.
 - `exi` is the Rust crate for W3C Efficient XML Interchange
   (https://github.com/arcriley/exi). It has its own SAX and DOM Python bindings;
   nodetree does not use them. nodetree uses `exi` through Rust only (`exi::dom`,
@@ -122,9 +124,6 @@ The `exi` dependency comes from git (`Cargo.toml`), pinned by `Cargo.lock`. Run
 
 - `build.rs` only writes a placeholder for `NODETREE_EXIG_PATH`; compiling `.exig`
   grammars into static tables is not built yet.
-- NodeTree 0.3 had `nodetree.Stream` (`send()`, and `pop(0)` raising
-  `ValueError: incomplete branch` until a stanza is complete). Today streaming is
-  `Document.feed()`. Whether `Stream` returns is for Arc to decide.
 - No Python access to XML namespaces, no CDATA nodes, no XPath or XSLT yet.
 - EXI input and output from Python (reading and writing `.exi`) is not exposed yet.
 - WebAssembly (`wasm32-unknown-emscripten`) builds are planned, not set up.
