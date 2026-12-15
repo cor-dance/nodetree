@@ -1,27 +1,27 @@
 use core::ffi::c_char;
 
-pub use crate::dom::nodetree_dom_doc;
-use crate::ffi::{
-    NodetreeConstDef, NodetreeMethodDef, NodetreeModuleDef, NodetreeModulePtr, NodetreeTypePtr,
-};
-pub use crate::orm::nodetree_orm_doc;
-pub use crate::sax::nodetree_sax_doc;
+use crate::ffi::{NodetreeConstDef, NodetreeMethodDef, NodetreeModuleDef, NodetreeTypePtr};
 
 static VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 static DOC: &[u8] = b"\
-nodetree is an extension package for working with XML and EXI in Python.\n\
+Pythonic XML and EXI data binding.\n\
 \n\
-Namespaces:\n\
-    nodetree.sax -- Layer 1 streaming event interface\n\
-    nodetree.dom -- Layer 2 document tree interface\n\
-    nodetree.orm -- Layer 3 Pythonic XML/EXI ORM\n\
+nodetree maps an XML document onto Python objects. A Document holds\n\
+Elements, Comments and ProcessingInstructions; an Element acts as a\n\
+list of its children and a dict of its attributes.\n\
 \n\
     >>> import nodetree\n\
-    >>> doc = nodetree.orm.Document('<article><p>Hello <b>World</b></p></article>')\n\
-    >>> doc.root[0][1]\n\
-    <b>World</b>\n\
-    >>> e = nodetree.orm.Element('item')\n\
+    >>> d = nodetree.Document('<article><p>Pre <b>Bold</b> Post</p></article>')\n\
+    >>> d.root[0]\n\
+    <p>Pre <b>Bold</b> Post</p>\n\
+    >>> d.root[0].pop()\n\
+    ' Post'\n\
+    >>> d.root[0][0] = 'Plain Text vs '\n\
+    >>> print(d.root)\n\
+    <article><p>Plain Text vs <b>Bold</b></p></article>\n\
+\n\
+    >>> e = nodetree.Element('item')\n\
     >>> e['id'] = '42'\n\
     >>> e\n\
     <item id=\"42\"/>\n\0";
@@ -61,27 +61,26 @@ pub extern "C" fn nodetree_credits() -> *const c_char {
 }
 
 static METHODS: &[NodetreeMethodDef] = &[NodetreeMethodDef::SENTINEL];
-static TYPES: &[NodetreeTypePtr] = &[NodetreeTypePtr::NULL];
-static SUBMODULES: &[NodetreeModulePtr] = &[
-    NodetreeModulePtr(&crate::sax::MODULE),
-    NodetreeModulePtr(&crate::dom::MODULE),
-    NodetreeModulePtr(&crate::orm::MODULE),
-    NodetreeModulePtr::NULL,
+static TYPES: &[NodetreeTypePtr] = &[
+    NodetreeTypePtr(&crate::Document::TYPE_DEF),
+    NodetreeTypePtr(&crate::Element::TYPE_DEF),
+    NodetreeTypePtr(&crate::Comment::TYPE_DEF),
+    NodetreeTypePtr(&crate::ProcessingInstruction::TYPE_DEF),
+    NodetreeTypePtr::NULL,
 ];
 static CONSTANTS: &[NodetreeConstDef] = &[NodetreeConstDef::SENTINEL];
 
-/// Root `nodetree` module descriptor.
+/// The `nodetree` module descriptor.
 pub static MODULE: NodetreeModuleDef = NodetreeModuleDef {
     name: b"nodetree\0".as_ptr().cast::<c_char>(),
     full_name: b"nodetree\0".as_ptr().cast::<c_char>(),
     doc: DOC.as_ptr().cast::<c_char>(),
     methods: METHODS.as_ptr(),
     types: TYPES.as_ptr(),
-    submodules: SUBMODULES.as_ptr(),
     constants: CONSTANTS.as_ptr(),
 };
 
-/// Returns the root `nodetree` module descriptor.
+/// Returns the `nodetree` module descriptor.
 #[no_mangle]
 pub extern "C" fn nodetree_root_module() -> *const NodetreeModuleDef {
     &MODULE

@@ -18,10 +18,10 @@ use crate::ffi::{
     NodetreeValTag,
 };
 
-use super::Comment::NodetreeComment;
-use super::Element::NodetreeElement;
-use super::ProcessingInstruction::NodetreePI;
-use super::node::{
+use crate::Comment::NodetreeComment;
+use crate::Element::NodetreeElement;
+use crate::ProcessingInstruction::NodetreePI;
+use crate::node::{
     child_to_result, nodetree_doc_append_comment, nodetree_doc_append_elem, nodetree_doc_append_pi,
     nodetree_doc_child_del, nodetree_doc_child_get, nodetree_doc_child_set_comment,
     nodetree_doc_child_set_elem, nodetree_doc_child_set_pi, nodetree_doc_has_elem,
@@ -36,8 +36,8 @@ contain Comment and ProcessingInstruction nodes.\n\
 \n\
 Parse an XML string:\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> d = nodetree.orm.Document('<!-- Start --><root folder=\"foo\"></root><!-- End -->')\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- Start --><root folder=\"foo\"></root><!-- End -->')\n\
     >>> len(d)\n\
     3\n\
     >>> d['folder']\n\
@@ -47,9 +47,9 @@ Parse an XML string:\n\
 \n\
 Parse from a file-like object:\n\
 \n\
-    >>> import io, nodetree.orm\n\
+    >>> import io, nodetree\n\
     >>> f = io.BytesIO(b'<config mode=\"fast\"><item>1</item></config>')\n\
-    >>> d = nodetree.orm.Document(f)\n\
+    >>> d = nodetree.Document(f)\n\
     >>> d['mode']\n\
     'fast'\n\
     >>> d.root[0][0]\n\
@@ -57,10 +57,10 @@ Parse from a file-like object:\n\
 \n\
 Stream incrementally from an asyncio.StreamReader:\n\
 \n\
-    >>> import asyncio, nodetree.orm\n\
+    >>> import asyncio, nodetree\n\
     >>> async def demo():\n\
     ...     reader = asyncio.StreamReader()\n\
-    ...     d = nodetree.orm.Document(reader)\n\
+    ...     d = nodetree.Document(reader)\n\
     ...     assert len(d) == 0\n\
     ...     d.feed(b'<stream><msg id=\"1\">hi</msg>')\n\
     ...     return len(d), d.root[0]['id']\n\
@@ -72,18 +72,18 @@ Document.append(node)\n\
 \n\
 Append an Element, Comment, or ProcessingInstruction to the document.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> d = nodetree.orm.Document()\n\
-    >>> d.append(nodetree.orm.Comment(' Before '))\n\
-    >>> d.append(nodetree.orm.Element('library'))\n\
-    >>> d.append(nodetree.orm.Comment(' After '))\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document()\n\
+    >>> d.append(nodetree.Comment(' Before '))\n\
+    >>> d.append(nodetree.Element('library'))\n\
+    >>> d.append(nodetree.Comment(' After '))\n\
     >>> d\n\
     <!-- Before --><library/><!-- After -->\n\
     >>> d.append('text')\n\
     Traceback (most recent call last):\n\
         ...\n\
     TypeError: Text nodes can only be added to an Element node.\n\
-    >>> d.append(nodetree.orm.Element('extra'))\n\
+    >>> d.append(nodetree.Element('extra'))\n\
     Traceback (most recent call last):\n\
         ...\n\
     ValueError: Document already contains a root Element\n\0";
@@ -94,9 +94,9 @@ Document.feed([chunk])\n\
 Feed a bytes/str chunk into a streaming Document, or None/empty for EOF.\n\
 Returns True when the document stream is complete, False if more input is needed.\n\
 \n\
-    >>> import asyncio, nodetree.orm\n\
+    >>> import asyncio, nodetree\n\
     >>> async def feed_demo():\n\
-    ...     d = nodetree.orm.Document(asyncio.StreamReader())\n\
+    ...     d = nodetree.Document(asyncio.StreamReader())\n\
     ...     done1 = d.feed(b'<!-- head --><root>')\n\
     ...     n1 = len(d)\n\
     ...     done2 = d.feed(b'</root>')\n\
@@ -104,7 +104,7 @@ Returns True when the document stream is complete, False if more input is needed
     ...     return done1, n1, done2, done3, len(d)\n\
     >>> asyncio.run(feed_demo())\n\
     (False, 2, False, True, 2)\n\
-    >>> d = nodetree.orm.Document('<a/>')\n\
+    >>> d = nodetree.Document('<a/>')\n\
     >>> d.feed()\n\
     True\n\0";
 
@@ -113,15 +113,15 @@ Document.pop([index=-1])\n\
 \n\
 Remove and return a child node by index.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> d = nodetree.orm.Document('<!-- a --><root/><!-- b -->')\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- a --><root/><!-- b -->')\n\
     >>> d.pop(0)\n\
     <!-- a -->\n\
     >>> d.pop()\n\
     <!-- b -->\n\
     >>> len(d)\n\
     1\n\
-    >>> nodetree.orm.Document().pop()\n\
+    >>> nodetree.Document().pop()\n\
     Traceback (most recent call last):\n\
         ...\n\
     IndexError: pop from empty Document\n\0";
@@ -131,11 +131,11 @@ Document.root\n\
 \n\
 Get, replace, or delete the document's root Element.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> d = nodetree.orm.Document('<!-- start --><catalog/>')\n\
+    >>> import nodetree\n\
+    >>> d = nodetree.Document('<!-- start --><catalog/>')\n\
     >>> d.root\n\
     <catalog/>\n\
-    >>> d.root = nodetree.orm.Element('library')\n\
+    >>> d.root = nodetree.Element('library')\n\
     >>> d\n\
     <!-- start --><library/>\n\
     >>> del d.root\n\
@@ -994,10 +994,10 @@ static PROPS: &[NodetreePropDef] = &[
     NodetreePropDef::SENTINEL,
 ];
 
-/// Type descriptor for `nodetree.orm.Document`.
+/// Type descriptor for `nodetree.Document`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     name: b"Document\0".as_ptr().cast::<c_char>(),
-    full_name: b"nodetree.orm.Document\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.Document\0".as_ptr().cast::<c_char>(),
     doc: DOC_TYPE_DOC.as_ptr().cast::<c_char>(),
     accepts_stream: true,
     new_fn: Some(doc_new_cb),

@@ -32,7 +32,6 @@ typedef struct {
 static nodetree_mpy_type_t g_types[MAX_NODETREE_TYPES];
 static size_t g_type_count = 0;
 
-MP_REGISTER_ROOT_POINTER(mp_obj_t nodetree_mpy_mod_cache);
 
 static const mp_obj_type_t nodetree_mpy_bound_meth_type;
 static const mp_obj_type_t *get_or_register_type(const NodetreeTypeDef *def);
@@ -415,44 +414,6 @@ static const mp_obj_type_t *get_or_register_type(const NodetreeTypeDef *def) {
     return (const mp_obj_type_t *)&nt->base;
 }
 
-static mp_obj_t build_submodule(const NodetreeModuleDef *def) {
-    if (MP_STATE_VM(nodetree_mpy_mod_cache) == MP_OBJ_NULL) {
-        MP_STATE_VM(nodetree_mpy_mod_cache) = mp_obj_new_dict(4);
-    }
-    mp_obj_t key = MP_OBJ_NEW_QSTR(qstr_from_strn(def->full_name, strlen(def->full_name)));
-    mp_map_elem_t *cached = mp_map_lookup(
-        &((mp_obj_dict_t *)MP_OBJ_TO_PTR(MP_STATE_VM(nodetree_mpy_mod_cache)))->map,
-        key, MP_MAP_LOOKUP);
-    if (cached != NULL) {
-        return cached->value;
-    }
-
-    mp_obj_t mod = mp_obj_new_module(qstr_from_strn(def->full_name, strlen(def->full_name)));
-    mp_obj_dict_t *globals = mp_obj_module_get_globals(mod);
-
-    if (def->doc != NULL) {
-        mp_obj_dict_store(globals, MP_OBJ_NEW_QSTR(MP_QSTR___doc__),
-                          mp_obj_new_str(def->doc, strlen(def->doc)));
-    }
-    if (def->types != NULL) {
-        for (size_t i = 0; def->types[i] != NULL; i++) {
-            const mp_obj_type_t *tp = get_or_register_type(def->types[i]);
-            qstr tname = qstr_from_strn(def->types[i]->name, strlen(def->types[i]->name));
-            mp_obj_dict_store(globals, MP_OBJ_NEW_QSTR(tname), MP_OBJ_FROM_PTR(tp));
-        }
-    }
-    if (def->submodules != NULL) {
-        for (size_t i = 0; def->submodules[i] != NULL; i++) {
-            mp_obj_t sub = build_submodule(def->submodules[i]);
-            qstr sname = qstr_from_strn(def->submodules[i]->name, strlen(def->submodules[i]->name));
-            mp_obj_dict_store(globals, MP_OBJ_NEW_QSTR(sname), sub);
-        }
-    }
-
-    mp_obj_dict_store(MP_OBJ_TO_PTR(MP_STATE_VM(nodetree_mpy_mod_cache)), key, mod);
-    return mod;
-}
-
 void nodetree_module_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
     (void)self_in;
     if (dest[0] != MP_OBJ_NULL) {
@@ -475,83 +436,15 @@ void nodetree_module_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
         dest[0] = mp_obj_new_str(cred, strlen(cred));
         return;
     }
-    if (root->submodules != NULL) {
-        for (size_t i = 0; root->submodules[i] != NULL; i++) {
-            if (strcmp(root->submodules[i]->name, name) == 0) {
-                dest[0] = build_submodule(root->submodules[i]);
+    if (root->types != NULL) {
+        for (size_t i = 0; root->types[i] != NULL; i++) {
+            if (strcmp(root->types[i]->name, name) == 0) {
+                dest[0] = MP_OBJ_FROM_PTR(get_or_register_type(root->types[i]));
                 return;
             }
         }
     }
 }
-
-static mp_obj_t submod_getattr(const char *mod_name, mp_obj_t attr_in) {
-    const char *attr_name = mp_obj_str_get_str(attr_in);
-    const NodetreeModuleDef *root = nodetree_root_module();
-    const NodetreeModuleDef *sub = NULL;
-    if (root->submodules != NULL) {
-        for (size_t i = 0; root->submodules[i] != NULL; i++) {
-            if (strcmp(root->submodules[i]->name, mod_name) == 0) {
-                sub = root->submodules[i];
-                break;
-            }
-        }
-    }
-    if (sub == NULL) {
-        mp_raise_msg(&mp_type_AttributeError, MP_ERROR_TEXT("module not found"));
-    }
-    if (strcmp(attr_name, "__doc__") == 0 && sub->doc != NULL) {
-        return mp_obj_new_str(sub->doc, strlen(sub->doc));
-    }
-    if (sub->types != NULL) {
-        for (size_t i = 0; sub->types[i] != NULL; i++) {
-            if (strcmp(sub->types[i]->name, attr_name) == 0) {
-                return MP_OBJ_FROM_PTR(get_or_register_type(sub->types[i]));
-            }
-        }
-    }
-    mp_raise_msg_varg(&mp_type_AttributeError, MP_ERROR_TEXT("'%s' has no attribute '%s'"),
-                      mod_name, attr_name);
-}
-
-static mp_obj_t sax_getattr(mp_obj_t attr) { return submod_getattr("sax", attr); }
-static MP_DEFINE_CONST_FUN_OBJ_1(sax_getattr_obj, sax_getattr);
-
-static mp_obj_t dom_getattr(mp_obj_t attr) { return submod_getattr("dom", attr); }
-static MP_DEFINE_CONST_FUN_OBJ_1(dom_getattr_obj, dom_getattr);
-
-static mp_obj_t orm_getattr(mp_obj_t attr) { return submod_getattr("orm", attr); }
-static MP_DEFINE_CONST_FUN_OBJ_1(orm_getattr_obj, orm_getattr);
-
-static const mp_rom_map_elem_t nodetree_sax_globals_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_sax) },
-    { MP_ROM_QSTR(MP_QSTR___getattr__), MP_ROM_PTR(&sax_getattr_obj) },
-};
-static MP_DEFINE_CONST_DICT(nodetree_sax_globals, nodetree_sax_globals_table);
-static const mp_obj_module_t nodetree_sax_module = {
-    .base = { &mp_type_module },
-    .globals = (mp_obj_dict_t *)&nodetree_sax_globals,
-};
-
-static const mp_rom_map_elem_t nodetree_dom_globals_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_dom) },
-    { MP_ROM_QSTR(MP_QSTR___getattr__), MP_ROM_PTR(&dom_getattr_obj) },
-};
-static MP_DEFINE_CONST_DICT(nodetree_dom_globals, nodetree_dom_globals_table);
-static const mp_obj_module_t nodetree_dom_module = {
-    .base = { &mp_type_module },
-    .globals = (mp_obj_dict_t *)&nodetree_dom_globals,
-};
-
-static const mp_rom_map_elem_t nodetree_orm_globals_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_orm) },
-    { MP_ROM_QSTR(MP_QSTR___getattr__), MP_ROM_PTR(&orm_getattr_obj) },
-};
-static MP_DEFINE_CONST_DICT(nodetree_orm_globals, nodetree_orm_globals_table);
-static const mp_obj_module_t nodetree_orm_module = {
-    .base = { &mp_type_module },
-    .globals = (mp_obj_dict_t *)&nodetree_orm_globals,
-};
 
 static mp_obj_t nodetree_mpy_version(void) {
     const char *ver = nodetree_version();
@@ -562,9 +455,6 @@ static MP_DEFINE_CONST_FUN_OBJ_0(nodetree_mpy_version_obj, nodetree_mpy_version)
 static const mp_rom_map_elem_t nodetree_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_nodetree) },
     { MP_ROM_QSTR(MP_QSTR_version), MP_ROM_PTR(&nodetree_mpy_version_obj) },
-    { MP_ROM_QSTR(MP_QSTR_sax), MP_ROM_PTR(&nodetree_sax_module) },
-    { MP_ROM_QSTR(MP_QSTR_dom), MP_ROM_PTR(&nodetree_dom_module) },
-    { MP_ROM_QSTR(MP_QSTR_orm), MP_ROM_PTR(&nodetree_orm_module) },
 };
 static MP_DEFINE_CONST_DICT(nodetree_module_globals, nodetree_module_globals_table);
 

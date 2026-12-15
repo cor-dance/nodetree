@@ -14,10 +14,10 @@ use crate::ffi::{
     NodetreeValTag,
 };
 
-use super::Comment::NodetreeComment;
-use super::Document::{NodetreeDocInner, NodetreeStr};
-use super::ProcessingInstruction::NodetreePI;
-use super::node::{
+use crate::Comment::NodetreeComment;
+use crate::Document::{NodetreeDocInner, NodetreeStr};
+use crate::ProcessingInstruction::NodetreePI;
+use crate::node::{
     child_to_result, nodetree_elem_append_comment, nodetree_elem_append_pi, nodetree_elem_child_del,
     nodetree_elem_child_get, nodetree_elem_child_set_comment, nodetree_elem_child_set_elem,
     nodetree_elem_child_set_pi, nodetree_elem_child_set_text, nodetree_elem_pop,
@@ -29,13 +29,13 @@ Element(name)\n\
 Objects of this type represent an XML element containing zero or more\n\
 child nodes (indexed by int) and attributes (indexed by str).\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> e = nodetree.orm.Element('foo')\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
     >>> e['bar'] = 'foobar'\n\
     >>> e\n\
     <foo bar=\"foobar\"/>\n\
     >>> e.append('hello ')\n\
-    >>> e.append(nodetree.orm.Element('baz'))\n\
+    >>> e.append(nodetree.Element('baz'))\n\
     >>> e[0]\n\
     'hello '\n\
     >>> e[1]\n\
@@ -46,8 +46,8 @@ Element.name\n\
 \n\
 Get or set the element's tag name.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> e = nodetree.orm.Element('foo')\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
     >>> e.name\n\
     'foo'\n\
     >>> e.name = 'bar'\n\
@@ -59,9 +59,9 @@ Element.append(node)\n\
 \n\
 Append a text string, Element, Comment, or ProcessingInstruction child.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> e = nodetree.orm.Element('foo')\n\
-    >>> e.append(nodetree.orm.Comment(' start '))\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
+    >>> e.append(nodetree.Comment(' start '))\n\
     >>> e.append('value')\n\
     >>> e\n\
     <foo><!-- start -->value</foo>\n\
@@ -75,10 +75,10 @@ Element.pop([index=-1])\n\
 \n\
 Remove and return a child node by index.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> e = nodetree.orm.Element('foo')\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Element('foo')\n\
     >>> e.append('a')\n\
-    >>> e.append(nodetree.orm.Element('b'))\n\
+    >>> e.append(nodetree.Element('b'))\n\
     >>> e.pop(0)\n\
     'a'\n\
     >>> e.pop()\n\
@@ -620,10 +620,10 @@ static PROPS: &[NodetreePropDef] = &[
     NodetreePropDef::SENTINEL,
 ];
 
-/// Type descriptor for `nodetree.orm.Element`.
+/// Type descriptor for `nodetree.Element`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     name: b"Element\0".as_ptr().cast::<c_char>(),
-    full_name: b"nodetree.orm.Element\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.Element\0".as_ptr().cast::<c_char>(),
     doc: ELEM_TYPE_DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(elem_new_cb),

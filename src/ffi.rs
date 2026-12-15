@@ -1,15 +1,14 @@
 //! Table-driven C ABI descriptors for modules, types, methods, and properties.
 //!
-//! Each Python module (`nodetree`, `nodetree.sax`, `nodetree.dom`, `nodetree.orm`)
-//! and each exposed type (`Document`, `Element`, `Comment`, `ProcessingInstruction`)
-//! exports static `#[repr(C)]` metadata tables using these types so CPython and
-//! MicroPython bindings remain thin, generic runtime adapters.
+//! The `nodetree` module and each type it exposes (`Document`, `Element`, `Comment`,
+//! `ProcessingInstruction`) export static `#[repr(C)]` metadata tables using these
+//! types, so the CPython and MicroPython bindings stay thin, generic runtime adapters.
 
 use core::ffi::{c_char, c_void};
 use core::ptr;
 use core::slice;
 
-use crate::orm::Document::NodetreeStr;
+use crate::Document::NodetreeStr;
 
 /// Error / status codes mapped to Python exceptions by the runtime adapter.
 #[repr(i32)]
@@ -25,10 +24,6 @@ pub enum NodetreeErr {
     AttrError = -7,
     /// Host already has an active Python/MicroPython exception set.
     PyException = -8,
-    SaxError = -9,
-    SaxNotRecognized = -10,
-    SaxNotSupported = -11,
-    SaxReaderNotAvailable = -12,
 }
 
 /// Discriminant for [`NodetreeVal`].
@@ -385,17 +380,7 @@ impl NodetreeTypePtr {
 
 unsafe impl Sync for NodetreeTypePtr {}
 
-/// Wrapper around `*const NodetreeModuleDef` so null-terminated pointer arrays can live in `static`.
-#[repr(transparent)]
-pub struct NodetreeModulePtr(pub *const NodetreeModuleDef);
-
-impl NodetreeModulePtr {
-    pub const NULL: Self = Self(ptr::null());
-}
-
-unsafe impl Sync for NodetreeModulePtr {}
-
-/// Descriptor for a Python module or submodule.
+/// Descriptor for a Python module.
 #[repr(C)]
 pub struct NodetreeModuleDef {
     pub name: *const c_char,
@@ -403,100 +388,7 @@ pub struct NodetreeModuleDef {
     pub doc: *const c_char,
     pub methods: *const NodetreeMethodDef,
     pub types: *const NodetreeTypePtr,
-    pub submodules: *const NodetreeModulePtr,
     pub constants: *const NodetreeConstDef,
 }
 
 unsafe impl Sync for NodetreeModuleDef {}
-
-/// Callback for iterating a host dict/mapping. Return `true` to continue, `false` to stop.
-pub type NodetreeDictIterFn = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    key: *const NodetreeVal,
-    val: *const NodetreeVal,
-) -> bool;
-
-/// Host runtime operations registered by CPython / MicroPython at module init.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct NodetreeHostOps {
-    pub incref: Option<unsafe extern "C" fn(obj: *mut c_void) -> *mut c_void>,
-    pub decref: Option<unsafe extern "C" fn(obj: *mut c_void)>,
-    pub call_method: Option<
-        unsafe extern "C" fn(
-            obj: *mut c_void,
-            name: *const c_char,
-            argc: usize,
-            argv: *const NodetreeVal,
-        ) -> NodetreeResult,
-    >,
-    pub call_obj: Option<
-        unsafe extern "C" fn(
-            obj: *mut c_void,
-            argc: usize,
-            argv: *const NodetreeVal,
-        ) -> NodetreeResult,
-    >,
-    pub has_attr: Option<unsafe extern "C" fn(obj: *mut c_void, name: *const c_char) -> bool>,
-    pub get_attr:
-        Option<unsafe extern "C" fn(obj: *mut c_void, name: *const c_char) -> NodetreeResult>,
-    pub set_attr: Option<
-        unsafe extern "C" fn(
-            obj: *mut c_void,
-            name: *const c_char,
-            val: *const NodetreeVal,
-        ) -> NodetreeResult,
-    >,
-    pub new_dict: Option<unsafe extern "C" fn() -> NodetreeResult>,
-    pub dict_set: Option<
-        unsafe extern "C" fn(
-            dict: *mut c_void,
-            key: *const NodetreeVal,
-            val: *const NodetreeVal,
-        ) -> NodetreeResult,
-    >,
-    pub dict_foreach: Option<
-        unsafe extern "C" fn(
-            dict: *mut c_void,
-            cb: NodetreeDictIterFn,
-            ctx: *mut c_void,
-        ) -> NodetreeResult,
-    >,
-    pub new_tuple2: Option<
-        unsafe extern "C" fn(a: *const NodetreeVal, b: *const NodetreeVal) -> NodetreeResult,
-    >,
-    pub tuple2_parts: Option<
-        unsafe extern "C" fn(
-            obj: *mut c_void,
-            a: *mut NodetreeVal,
-            b: *mut NodetreeVal,
-        ) -> bool,
-    >,
-    pub is_instance:
-        Option<unsafe extern "C" fn(obj: *mut c_void, type_def: *const NodetreeTypeDef) -> bool>,
-    pub get_stdout: Option<unsafe extern "C" fn() -> NodetreeResult>,
-    pub raise_obj: Option<unsafe extern "C" fn(obj: *mut c_void) -> NodetreeResult>,
-    pub new_exception: Option<
-        unsafe extern "C" fn(
-            type_def: *const NodetreeTypeDef,
-            argc: usize,
-            argv: *const NodetreeVal,
-        ) -> NodetreeResult,
-    >,
-    pub as_bytes: Option<unsafe extern "C" fn(obj: *mut c_void, out: *mut NodetreeVal) -> bool>,
-}
-
-static mut HOST_OPS: Option<NodetreeHostOps> = None;
-
-/// Registers the host runtime operations table. Called once during module initialization.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_register_host_ops(ops: *const NodetreeHostOps) {
-    if !ops.is_null() {
-        HOST_OPS = Some(*ops);
-    }
-}
-
-/// Returns the registered host runtime operations table, if any.
-pub fn host_ops() -> Option<&'static NodetreeHostOps> {
-    unsafe { (*core::ptr::addr_of!(HOST_OPS)).as_ref() }
-}

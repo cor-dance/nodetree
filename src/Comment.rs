@@ -12,7 +12,7 @@ use crate::ffi::{
     NodetreeErr, NodetreeMethodDef, NodetreePropDef, NodetreeResult, NodetreeTypeDef, NodetreeVal,
 };
 
-use super::Document::{NodetreeDocInner, NodetreeStr};
+use crate::Document::{NodetreeDocInner, NodetreeStr};
 
 static COMMENT_TYPE_DOC: &[u8] = b"\
 Comment(comment)\n\
@@ -20,8 +20,8 @@ Comment(comment)\n\
 Comment nodes contain information useful to a human reading an XML\n\
 document but are not generally intended for processing.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> c = nodetree.orm.Comment(' Template by Peter ')\n\
+    >>> import nodetree\n\
+    >>> c = nodetree.Comment(' Template by Peter ')\n\
     >>> c\n\
     <!-- Template by Peter -->\n\
     >>> str(c)\n\
@@ -116,10 +116,10 @@ unsafe extern "C" fn comment_str_cb(handle: *const c_void) -> NodetreeResult {
 static METHODS: &[NodetreeMethodDef] = &[NodetreeMethodDef::SENTINEL];
 static PROPS: &[NodetreePropDef] = &[NodetreePropDef::SENTINEL];
 
-/// Type descriptor for `nodetree.orm.Comment`.
+/// Type descriptor for `nodetree.Comment`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     name: b"Comment\0".as_ptr().cast::<c_char>(),
-    full_name: b"nodetree.orm.Comment\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.Comment\0".as_ptr().cast::<c_char>(),
     doc: COMMENT_TYPE_DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(comment_new_cb),

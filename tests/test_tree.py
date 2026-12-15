@@ -6,46 +6,44 @@ import io
 
 import pytest
 import nodetree
-import nodetree.dom
-import nodetree.orm
-import nodetree.sax
 
 
 def test_doctests():
-    for mod in (nodetree, nodetree.sax, nodetree.dom, nodetree.orm):
-        results = doctest.testmod(mod)
-        assert results.failed == 0, f"doctest failed in {mod.__name__}"
-        assert results.attempted > 0, f"no doctests found in {mod.__name__}"
+    results = doctest.testmod(nodetree)
+    assert results.failed == 0, "doctest failed in nodetree"
+    assert results.attempted > 0, "no doctests found in nodetree"
 
 
-def test_package_namespaces():
-    from nodetree import dom, orm, sax
+def test_single_module():
+    """nodetree is one flat module: no sax, dom or orm namespaces."""
+    for name in ("Document", "Element", "Comment", "ProcessingInstruction"):
+        assert getattr(nodetree, name).__module__ == "nodetree"
+    for name in ("sax", "dom", "orm"):
+        assert not hasattr(nodetree, name)
+    assert not hasattr(nodetree, "__path__")
 
-    assert sax is nodetree.sax
-    assert dom is nodetree.dom
-    assert orm is nodetree.orm
-    assert nodetree.__package__ == "nodetree"
-    assert not hasattr(nodetree, "Document")
-    assert hasattr(nodetree.orm, "Document")
-    assert hasattr(nodetree.orm, "Element")
-    assert hasattr(nodetree.orm, "Comment")
-    assert hasattr(nodetree.orm, "ProcessingInstruction")
+
+def test_no_python_exi_dependency():
+    """nodetree reaches exi through Rust only, never the Python exi module."""
+    import sys
+
+    assert "exi" not in sys.modules
 
 
 def test_document_root_and_children():
-    doc = nodetree.orm.Document()
-    doc.append(nodetree.orm.Comment(" start "))
-    root = nodetree.orm.Element("foo")
+    doc = nodetree.Document()
+    doc.append(nodetree.Comment(" start "))
+    root = nodetree.Element("foo")
     root["bar"] = "1"
     doc.append(root)
-    doc.append(nodetree.orm.ProcessingInstruction("pi", "data"))
+    doc.append(nodetree.ProcessingInstruction("pi", "data"))
 
     assert len(doc) == 3
     assert str(doc) == '<!-- start --><foo bar="1"/><?pi data?>'
     assert doc.root in doc
     assert doc["bar"] == "1"
 
-    doc.root = nodetree.orm.Element("baz")
+    doc.root = nodetree.Element("baz")
     assert str(doc) == "<!-- start --><baz/><?pi data?>"
 
     del doc.root
@@ -54,13 +52,13 @@ def test_document_root_and_children():
 
 
 def test_element_children_and_attributes():
-    elem = nodetree.orm.Element("foo")
+    elem = nodetree.Element("foo")
     elem["bar"] = "foobar"
     assert str(elem) == '<foo bar="foobar"/>'
     assert "bar" in elem
 
     elem.append("hello ")
-    child = nodetree.orm.Element("child")
+    child = nodetree.Element("child")
     child.append("world")
     elem.append(child)
 
@@ -76,7 +74,7 @@ def test_element_children_and_attributes():
 
 def test_document_fileio():
     buf = io.BytesIO(b'<root folder="foo"><item>42</item></root>')
-    doc = nodetree.orm.Document(buf)
+    doc = nodetree.Document(buf)
     assert doc["folder"] == "foo"
     assert doc.root[0][0] == "42"
 
@@ -84,7 +82,7 @@ def test_document_fileio():
 def test_document_asyncio_stream():
     async def run():
         reader = asyncio.StreamReader()
-        doc = nodetree.orm.Document(reader)
+        doc = nodetree.Document(reader)
         assert len(doc) == 0
 
         assert doc.feed(b'<!-- head --><root folder="foo">') is False
@@ -99,11 +97,11 @@ def test_document_asyncio_stream():
 
 
 def test_error_cases():
-    doc = nodetree.orm.Document("<root/>")
+    doc = nodetree.Document("<root/>")
     with pytest.raises(TypeError):
         doc.append("text")
     with pytest.raises(ValueError):
-        doc.append(nodetree.orm.Element("second"))
+        doc.append(nodetree.Element("second"))
     with pytest.raises(KeyError):
         _ = doc["missing"]
     with pytest.raises(IndexError):

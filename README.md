@@ -1,14 +1,21 @@
 # nodetree
 
-Pythonic XML and EXI data binding package, powered by a `#![no_std]` Rust core (`exi`) with C-ABI shims for both **CPython** and **MicroPython**.
+nodetree provides a clean, Pythonic API for working with XML and EXI in Python.
 
-> **Note:** `nodetree` is under active development. Lower-level `nodetree.sax` and `nodetree.dom` submodules were recently introduced alongside `nodetree.orm`.
+A `Document` holds `Element`, `Comment` and `ProcessingInstruction` nodes. An
+`Element` acts as a list of its children (text and nodes) and as a dict of its
+attributes. Changes to these objects are changes to the document itself.
+
+nodetree is one module. Parsing, serialization and grammars come from the
+[`exi`](https://github.com/arcriley/exi) Rust crate, linked in as a `#![no_std]`
+static library; nodetree does not use any Python binding of `exi`. The same
+library is wrapped for **CPython** and **MicroPython**.
 
 ## Example
 
 ```python
->>> import nodetree.orm
->>> d = nodetree.orm.Document('<article><p>Pre <b>Bold</b> Post</p></article>')
+>>> import nodetree
+>>> d = nodetree.Document('<article><p>Pre <b>Bold</b> Post</p></article>')
 >>> print(d)
 <article><p>Pre <b>Bold</b> Post</p></article>
 >>> d.root[0]
@@ -19,6 +26,19 @@ Pythonic XML and EXI data binding package, powered by a `#![no_std]` Rust core (
 >>> print(d.root)
 <article><p>Plain Text vs <b>Bold</b></p></article>
 ```
+
+Elements and attributes:
+
+```python
+>>> e = nodetree.Element('item')
+>>> e['id'] = '42'
+>>> e.append('hello')
+>>> e
+<item id="42">hello</item>
+```
+
+Documents can also be read from a file object, or fed progressively from a
+stream (for example XMPP) with `Document.feed()`.
 
 ## Contributing
 

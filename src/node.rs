@@ -10,10 +10,10 @@ use exi::dom::{NodeId, NodeKind};
 
 use crate::ffi::{NodetreeErr, NodetreeResult, NodetreeVal};
 
-use super::Comment::NodetreeComment;
-use super::Document::{NodetreeDoc, NodetreeDocInner, NodetreeStr};
-use super::Element::NodetreeElement;
-use super::ProcessingInstruction::NodetreePI;
+use crate::Comment::NodetreeComment;
+use crate::Document::{NodetreeDoc, NodetreeDocInner, NodetreeStr};
+use crate::Element::NodetreeElement;
+use crate::ProcessingInstruction::NodetreePI;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

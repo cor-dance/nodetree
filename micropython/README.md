@@ -1,6 +1,6 @@
 # `nodetree` for MicroPython
 
-`nodetree` integrates with MicroPython as a `USER_C_MODULES` package. All XML/EXI parsing, DOM, and ORM logic lives in the Rust static library (`libnodetree.a`), while `nodetree_mpy.c` provides the MicroPython runtime bindings against `include/nodetree_ffi.h`.
+`nodetree` integrates with MicroPython as a `USER_C_MODULES` package. All XML/EXI parsing and ORM logic lives in the Rust static library (`libnodetree.a`), while `nodetree_mpy.c` provides the MicroPython runtime bindings against `include/nodetree_ffi.h`.
 
 ## Files
 
@@ -8,14 +8,10 @@
 - `micropython.mk` — Make build fragment for Make-based ports (`unix`, `stm32`, etc.).
 - `micropython.cmake` — CMake build fragment for CMake-based ports (`esp32`, `rp2`, etc.).
 
-## Import behavior & `MICROPY_MODULE_BUILTIN_SUBPACKAGES`
+## Import behavior
 
-- **Effect of `MICROPY_MODULE_BUILTIN_SUBPACKAGES=0`:**
-  - MicroPython's `ports/unix` `standard` variant builds with `MICROPY_CONFIG_ROM_LEVEL_EXTRA_FEATURES`, which leaves `MICROPY_MODULE_BUILTIN_SUBPACKAGES` at `0` (only `EVERYTHING` enables `1` by default).
-  - When `MICROPY_MODULE_BUILTIN_SUBPACKAGES=0`, `import nodetree.orm` (or `import nodetree.dom`, `import nodetree.sax`) raises `ImportError: no module named 'nodetree.orm'` because MicroPython's `import a.b` does not look inside built-in C module `a` for subpackages.
-  - `from nodetree import orm` and `import nodetree; nodetree.orm` work regardless. To allow `import nodetree.orm`, build MicroPython with `MICROPY_MODULE_BUILTIN_SUBPACKAGES=1` in `mpconfigport.h` / `mpconfigvariant.h`.
-- **Dynamic `__getattr__` on submodules:**
-  - `sax`, `dom`, and `orm` resolve their types dynamically from `nodetree_root_module()` via `__getattr__`. Because their globals tables are ROM dicts, `dir(orm)` only lists the static ROM keys (`__name__`, `__getattr__`), even though `orm.Document`, `orm.Element`, `orm.Comment`, and `orm.ProcessingInstruction` are all available.
+- `nodetree` is a single module with no subpackages, so `import nodetree` works on every port and no `MICROPY_MODULE_BUILTIN_SUBPACKAGES` setting is needed.
+- `Document`, `Element`, `Comment` and `ProcessingInstruction` are resolved on first access from `nodetree_root_module()` through `MP_REGISTER_MODULE_DELEGATION`. Because the module globals are a ROM dict, `dir(nodetree)` lists only the static keys (`__name__`, `version`), even though the four types are available.
 
 ## Local `ports/unix` test build (in `target/`)
 
@@ -52,7 +48,7 @@ make -j$(nproc) -C target/micropython-src/ports/unix \
     USER_C_MODULES="$(pwd)/target/micropython-mods" STRIP=
 
 # 6. Run
-./target/micropython-src/ports/unix/build-standard/micropython -c "from nodetree import orm; print(orm.Document('<root/>'))"
+./target/micropython-src/ports/unix/build-standard/micropython -c "import nodetree; print(nodetree.Document('<root/>'))"
 ```
 
 ## System / Portage packaging plan (Emergence)

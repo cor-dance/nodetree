@@ -13,18 +13,18 @@ use crate::ffi::{
     NodetreeValTag,
 };
 
-use super::Document::{NodetreeDocInner, NodetreeStr};
+use crate::Document::{NodetreeDocInner, NodetreeStr};
 
 static PI_TYPE_DOC: &[u8] = b"\
 ProcessingInstruction(name[, content])\n\
 \n\
 Processing Instructions carry instructions intended for XML applications.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> pi = nodetree.orm.ProcessingInstruction('target', 'content')\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('target', 'content')\n\
     >>> pi\n\
     <?target content?>\n\
-    >>> nodetree.orm.ProcessingInstruction('xml-stylesheet')\n\
+    >>> nodetree.ProcessingInstruction('xml-stylesheet')\n\
     <?xml-stylesheet?>\n\0";
 
 static PI_NAME_DOC: &[u8] = b"\
@@ -32,8 +32,8 @@ ProcessingInstruction.name\n\
 \n\
 Get or set the processing instruction's target name.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> pi = nodetree.orm.ProcessingInstruction('foo', 'alpha')\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('foo', 'alpha')\n\
     >>> pi.name\n\
     'foo'\n\
     >>> pi.name = 'bar'\n\
@@ -45,8 +45,8 @@ ProcessingInstruction.content\n\
 \n\
 Get, set, or delete the processing instruction's content.\n\
 \n\
-    >>> import nodetree.orm\n\
-    >>> pi = nodetree.orm.ProcessingInstruction('xml-stylesheet')\n\
+    >>> import nodetree\n\
+    >>> pi = nodetree.ProcessingInstruction('xml-stylesheet')\n\
     >>> pi.content is None\n\
     True\n\
     >>> pi.content = 'href=\"style.xsl\"'\n\
@@ -326,10 +326,10 @@ static PROPS: &[NodetreePropDef] = &[
     NodetreePropDef::SENTINEL,
 ];
 
-/// Type descriptor for `nodetree.orm.ProcessingInstruction`.
+/// Type descriptor for `nodetree.ProcessingInstruction`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     name: b"ProcessingInstruction\0".as_ptr().cast::<c_char>(),
-    full_name: b"nodetree.orm.ProcessingInstruction\0".as_ptr().cast::<c_char>(),
+    full_name: b"nodetree.ProcessingInstruction\0".as_ptr().cast::<c_char>(),
     doc: PI_TYPE_DOC.as_ptr().cast::<c_char>(),
     accepts_stream: false,
     new_fn: Some(pi_new_cb),
