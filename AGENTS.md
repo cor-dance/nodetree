@@ -75,12 +75,14 @@ LLMs for efficiency.
 | `src/Element.rs` | `Element`: name, attributes as a mapping, children as a sequence |
 | `src/Comment.rs`, `src/ProcessingInstruction.rs` | `Comment` and `ProcessingInstruction` |
 | `src/node.rs` | Child access shared by `Document` and `Element` (get, set, delete, append, pop) |
+| `src/allocator.rs` | `no_std` only: Rust allocates from the C heap (`malloc`, `aligned_alloc`) and counts bytes for `nodetree_heap_used()` |
 | `src/ffi.rs` | Table-driven C ABI: `NodetreeVal`, `NodetreeResult`, type, method, property and module descriptors |
 | `include/nodetree_ffi.h` | Hand-written C header for `src/ffi.rs` and the exported functions. Change both together |
 | `cpython/nodetree_cpython.c` | Generic CPython adapter: builds the module and types from the descriptor tables |
-| `micropython/` | Generic MicroPython adapter, `micropython.mk`, `micropython.cmake` and build notes |
+| `micropython/` | Generic MicroPython adapter, `micropython.mk`, `micropython.cmake` and build notes (unix and ESP32-C6) |
+| `micropython/boards/NODETREE_ESP32_C6` | `ESP32_GENERIC_C6` with a 2.375 MiB app partition, so MicroPython + nodetree fits |
 | `build.rs` | Writes `compiled_schemas.rs` (placeholder for `.exig` files named in `NODETREE_EXIG_PATH`) |
-| `tests/` | Python integration tests |
+| `tests/` | Python integration tests; `run_micropython.py` runs the doctests and `test_tree.py` on MicroPython (unix or a board) |
 | `docs/` | Sphinx config (`automodule:: nodetree`) |
 
 Rust module files are named after the Python type they implement (`Document.rs`), so
@@ -95,6 +97,10 @@ they carry `#[allow(non_snake_case)]`.
 - Errors return a `NodetreeErr` code and a static message; the adapters map the code to
   `TypeError`, `ValueError`, `KeyError`, `IndexError`, `AttributeError` or `MemoryError`.
 - Docstrings, with their doctests, live as static byte strings next to the Rust code.
+- Without `std` (MicroPython on devices), Rust uses the C heap and each document's
+  string tables use `GlobalConfig::device()`. MicroPython's GC cannot see the C heap,
+  so the adapter calls `gc_collect()` as `nodetree_heap_used()` grows, but never while
+  the GC is locked (it looks up `__del__` through the adapter during its sweep).
 
 ## Build and test
 
@@ -128,6 +134,10 @@ The `exi` dependency comes from git (`Cargo.toml`), pinned by `Cargo.lock`. Run
 - EXI input and output from Python (reading and writing `.exi`) is not exposed yet.
 - WebAssembly (`wasm32-unknown-emscripten`) builds are planned, not set up.
 - No CI yet.
+- MicroPython: `Document(reader)` has no asyncio stream path (the adapter calls `read()`
+  synchronously), and `asyncio.StreamReader()` cannot be made without arguments there,
+  so the two asyncio doctests and `test_document_asyncio_stream` fail on MicroPython.
+  `test_single_module` fails there too: MicroPython types have no `__module__`.
 
 ### Not designed yet
 

@@ -51,6 +51,50 @@ make -j$(nproc) -C target/micropython-src/ports/unix \
 ./target/micropython-src/ports/unix/build-standard/micropython -c "import nodetree; print(nodetree.Document('<root/>'))"
 ```
 
+## ESP32-C6 build (`ports/esp32`, CMake)
+
+The ESP32-C6 is RISC-V (`rv32imac`), so nodetree is built `no_std` for
+`riscv32imac-unknown-none-elf`. Rust then allocates from the C heap through
+`malloc`/`free` (`src/allocator.rs`) and a panic calls `abort()`. MicroPython 1.25
+supports ESP-IDF v5.2 to v5.4; its CI uses v5.2.2. Everything below stays in `target/`.
+
+`ESP32_GENERIC_C6` does not fit: its 1.94 MiB app partition is too small for
+MicroPython (with BLE) plus nodetree. `boards/NODETREE_ESP32_C6` is the same board
+with a 2.375 MiB app partition and a 1.56 MiB filesystem.
+
+Rust allocations live on the C heap, which MicroPython's collector cannot see, so the
+adapter runs `gc_collect()` each time nodetree's heap use grows by
+`NODETREE_MPY_GC_THRESHOLD` (32 KiB). Build with `-DNODETREE_MPY_GC_STRESS` to collect
+on every call into Rust while debugging.
+
+```sh
+# 1. ESP-IDF and its RISC-V toolchain (once, about 2 GB)
+git clone --depth 1 --branch v5.2.2 https://github.com/espressif/esp-idf.git target/esp-idf
+git -C target/esp-idf submodule update --init --recursive --depth 1
+IDF_TOOLS_PATH=$PWD/target/espressif target/esp-idf/install.sh esp32c6
+
+# 2. nodetree for the C6. The size options are optional: they bring
+#    MicroPython + nodetree from about 2.1 MiB to 2.0 MiB.
+cargo build --release --no-default-features --target riscv32imac-unknown-none-elf \
+    --config 'profile.release.opt-level="z"' --config profile.release.lto=true \
+    --config profile.release.codegen-units=1
+
+# 3. MicroPython with nodetree (USER_C_MODULES names the .cmake file for CMake ports)
+export IDF_TOOLS_PATH=$PWD/target/espressif CARGO_TARGET=riscv32imac-unknown-none-elf
+. target/esp-idf/export.sh
+B="BOARD_DIR=$PWD/micropython/boards/NODETREE_ESP32_C6 USER_C_MODULES=$PWD/micropython/micropython.cmake"
+make -C target/micropython-src/ports/esp32 $B
+
+# 4. Flash (erase first when the partition layout changes) and test
+make -C target/micropython-src/ports/esp32 $B PORT=/dev/ttyACM0 erase deploy
+python3 tests/run_micropython.py --port /dev/ttyACM0
+```
+
+`tests/run_micropython.py` runs every nodetree doctest and the tests in
+`tests/test_tree.py` on a board (through `mpremote`) or on a unix build
+(`--unix path/to/micropython`). It collects the doctests with CPython, so build the
+CPython extension first.
+
 ## System / Portage packaging plan (Emergence)
 
 Building MicroPython itself is out of scope for `nodetree`. For system-wide and cross-compiled builds in Emergence (e.g. an overlay `dev-lang/micropython` ebuild), `nodetree` installs a per-architecture self-contained module bundle into:

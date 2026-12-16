@@ -1,0 +1,6 @@
+# partitions-4MiB.csv with the app grown from 0x1F0000 to 0x260000 for nodetree.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x260000,
+vfs,      data, fat,     0x270000, 0x190000,

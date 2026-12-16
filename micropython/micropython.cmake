@@ -1,3 +1,9 @@
+# Cross builds name the Rust target in CARGO_TARGET, as a CMake variable
+# (-DCARGO_TARGET=...) or in the environment, the same as setup.py.
+if(NOT DEFINED CARGO_TARGET AND DEFINED ENV{CARGO_TARGET})
+    set(CARGO_TARGET $ENV{CARGO_TARGET})
+endif()
+
 add_library(usermod_nodetree INTERFACE)
 
 target_sources(usermod_nodetree INTERFACE

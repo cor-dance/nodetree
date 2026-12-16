@@ -55,6 +55,12 @@ const char *nodetree_doc(void);
 const char *nodetree_credits(void);
 
 /**
+ * Returns the bytes nodetree holds on the C heap, or 0 in `std` builds.
+ * The MicroPython adapter collects garbage when this grows.
+ */
+size_t nodetree_heap_used(void);
+
+/**
  * Document FFI
  */
 const char *nodetree_doc_doc(void);

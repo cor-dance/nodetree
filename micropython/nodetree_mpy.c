@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "py/binary.h"
+#include "py/gc.h"
 #include "py/obj.h"
 #include "py/objint.h"
 #include "py/objstr.h"
@@ -28,6 +29,45 @@ typedef struct {
     mp_obj_t self_obj;
     const NodetreeMethodDef *def;
 } nodetree_mpy_bound_meth_t;
+
+/*
+ * Rust allocates nodetree's trees from the C heap (malloc), which
+ * MicroPython's collector cannot see. Unreachable Documents and Elements
+ * are freed only by their finalisers, when the GC runs, and the GC runs
+ * only when the MicroPython heap is full. Without help, garbage can fill
+ * the C heap first and the next allocation aborts.
+ *
+ * So before each call into Rust, collect once nodetree's C heap use has
+ * grown by NODETREE_MPY_GC_THRESHOLD bytes since the last collection.
+ * std builds report 0 and never collect here.
+ */
+#ifndef NODETREE_MPY_GC_THRESHOLD
+#define NODETREE_MPY_GC_THRESHOLD (32 * 1024)
+#endif
+
+static size_t g_heap_after_gc = 0;
+
+static void maybe_collect(void) {
+    // The collector looks up `__del__` through nodetree_mpy_attr while it
+    // sweeps, with the GC locked. gc_collect() does not check the lock, so
+    // collecting then would re-enter the sweep and corrupt the heap.
+    if (gc_is_locked()) {
+        return;
+    }
+    #ifdef NODETREE_MPY_GC_STRESS
+    // Debugging aid: collect on every call into Rust.
+    gc_collect();
+    return;
+    #endif
+    size_t used = nodetree_heap_used();
+    if (used < g_heap_after_gc) {
+        g_heap_after_gc = used;
+    }
+    if (used - g_heap_after_gc > NODETREE_MPY_GC_THRESHOLD) {
+        gc_collect();
+        g_heap_after_gc = nodetree_heap_used();
+    }
+}
 
 static nodetree_mpy_type_t g_types[MAX_NODETREE_TYPES];
 static size_t g_type_count = 0;
@@ -179,6 +219,7 @@ static MP_DEFINE_CONST_DICT(nodetree_mpy_locals_dict, nodetree_mpy_locals_dict_t
 
 static mp_obj_t nodetree_mpy_make_new(const mp_obj_type_t *type_in, size_t n_args,
                                       size_t n_kw, const mp_obj_t *args) {
+    maybe_collect();
     const nodetree_mpy_type_t *ntype = (const nodetree_mpy_type_t *)type_in;
     const NodetreeTypeDef *def = ntype->def;
     if (def == NULL || def->new_fn == NULL) {
@@ -264,6 +305,7 @@ static mp_obj_t nodetree_mpy_binary_op(mp_binary_op_t op, mp_obj_t lhs_in, mp_ob
 }
 
 static mp_obj_t nodetree_mpy_subscr(mp_obj_t self_in, mp_obj_t index, mp_obj_t value) {
+    maybe_collect();
     nodetree_mpy_obj_t *self = MP_OBJ_TO_PTR(self_in);
     NodetreeVal k;
     mp_to_val(index, &k);
@@ -293,6 +335,7 @@ static mp_obj_t nodetree_mpy_subscr(mp_obj_t self_in, mp_obj_t index, mp_obj_t v
 }
 
 static mp_obj_t bound_meth_call(mp_obj_t self_in, size_t n_args, size_t n_kw, const mp_obj_t *args) {
+    maybe_collect();
     if (n_kw != 0) {
         mp_raise_TypeError(MP_ERROR_TEXT("keyword arguments are not supported"));
     }
@@ -316,6 +359,7 @@ static MP_DEFINE_CONST_OBJ_TYPE(
 );
 
 static void nodetree_mpy_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
+    maybe_collect();
     nodetree_mpy_obj_t *self = MP_OBJ_TO_PTR(self_in);
     const char *name = qstr_str(attr);
 

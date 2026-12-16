@@ -192,6 +192,22 @@ impl Drop for StringsGuard {
     }
 }
 
+/// String table bounds for each document's `GlobalStrings`.
+///
+/// Every `Document`, and every `Element`, `Comment` or `ProcessingInstruction`
+/// made on its own, has its own tables. With `std` they use the host defaults
+/// (16 KiB chunks). Without `std` (MicroPython on devices) they use
+/// `GlobalConfig::device()`: 1 KiB chunks, at most 64 KiB and 4096 strings per
+/// table. With host defaults one `Element` costs about 40 KB of C heap, which
+/// exhausts an ESP32-C6 after a handful of elements.
+fn strings_config() -> GlobalConfig {
+    #[cfg(feature = "std")]
+    let config = GlobalConfig::new();
+    #[cfg(not(feature = "std"))]
+    let config = GlobalConfig::device();
+    config
+}
+
 struct StreamState {
     reader: ManuallyDrop<XmlReader<'static, 4096>>,
     builder: ManuallyDrop<DocumentBuilder<'static>>,
@@ -294,7 +310,7 @@ impl NodetreeDocInner {
     }
 
     pub(crate) fn new_empty() -> Option<Rc<RefCell<Self>>> {
-        let strings = Box::into_raw(Box::new(GlobalStrings::new(GlobalConfig::new()).ok()?));
+        let strings = Box::into_raw(Box::new(GlobalStrings::new(strings_config()).ok()?));
         // SAFETY: `StringsGuard` is declared after `state`, so `state` drops first.
         let doc = unsafe { Document::new(&*strings) };
         Some(Rc::new(RefCell::new(Self {
@@ -304,7 +320,7 @@ impl NodetreeDocInner {
     }
 
     pub(crate) fn new_streaming() -> Option<Rc<RefCell<Self>>> {
-        let strings = Box::into_raw(Box::new(GlobalStrings::new(GlobalConfig::new()).ok()?));
+        let strings = Box::into_raw(Box::new(GlobalStrings::new(strings_config()).ok()?));
         // SAFETY: `StringsGuard` is declared after `state`, so `state` drops first.
         let Some(stream) = (unsafe { StreamState::new(&*strings) }) else {
             unsafe { drop(Box::from_raw(strings)) };
@@ -349,7 +365,7 @@ impl NodetreeDocInner {
     }
 
     fn from_xml(xml: &[u8]) -> Option<Rc<RefCell<Self>>> {
-        let strings = Box::into_raw(Box::new(GlobalStrings::new(GlobalConfig::new()).ok()?));
+        let strings = Box::into_raw(Box::new(GlobalStrings::new(strings_config()).ok()?));
         // SAFETY: `StringsGuard` is declared after `state`, so `state` drops first.
         let doc = unsafe { Document::parse_xml(&*strings, xml) };
         match doc {
