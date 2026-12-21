@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nodetree"
-version = "1.0.0"
+version = "0.4.0"
 description = "Pythonic XML Data Binding Package"
 readme = "README.md"
 requires-python = ">=3.11"
