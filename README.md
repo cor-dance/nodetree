@@ -57,7 +57,6 @@ See the [MicroPython build notes](micropython/README.md) for Unix and ESP32-C6.
 ## Proposed 0.9 API
 
 **Draft for review.** The following examples describe the proposed interface.
-The package metadata in this checkout still says `1.0.0`.
 
 [NodeTree 0.3 on PyPI](https://pypi.org/project/NodeTree/) showed how to
 edit mixed content and read an XML stream one branch at a time. The goal

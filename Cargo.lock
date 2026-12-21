@@ -53,8 +53,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "exege"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ebe91d05b08b6931d1dbafa41d11b307d9268197864afa9d2a58e099254d738"
+dependencies = [
+ "exi",
+]
+
+[[package]]
 name = "exi"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ea3a176cc144d879163fd773f48fc7645f64b64ec51595917595e2ebf2f1d86"
 dependencies = [
  "hashbrown",
  "rustc-hash",
@@ -88,8 +99,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "nodetree"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
+ "exege",
  "exi",
 ]
 
@@ -121,3 +133,7 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[patch.unused]]
+name = "exi"
+version = "0.1.0"

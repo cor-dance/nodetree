@@ -3,6 +3,7 @@
 
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext
@@ -47,14 +48,16 @@ if __name__ == "__main__":
     c_sources = [str(p) for p in Path("cpython").glob("*.c")]
     libraries = ["pthread", "dl", "m"] if os.name == "posix" else []
 
+    manifest = Path(__file__).with_name("Cargo.toml").read_text("utf-8")
+
     setup(
+        version=tomllib.loads(manifest)["package"]["version"],
         packages=[],
         ext_modules=[
             Extension(
                 name="nodetree",
                 sources=c_sources,
                 include_dirs=["include"],
-                define_macros=[("NODETREE_VERSION", '"1.0.0"')],
                 extra_objects=[staticlib_path],
                 libraries=libraries,
             )

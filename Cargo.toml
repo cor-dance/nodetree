@@ -1,6 +1,6 @@
 [package]
 name = "nodetree"
-version = "1.0.0"
+version = "0.4.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "Pythonic XML and EXI Data Binding Package"
@@ -14,4 +14,5 @@ default = ["std"]
 std = ["exi/std"]
 
 [dependencies]
-exi = { git = "https://github.com/arcriley/exi", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
+exi = { version = "0.1.0", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
+exege = { version = "0.1.0" }
