@@ -12,11 +12,14 @@ need them on the host, with CPython:
 3. The results come back as one line per example, and doctest's own
    OutputChecker compares them with the expected output.
 
-The test_* functions of tests/test_tree.py run on the device as well,
-with a small stand-in for pytest.raises. test_doctests is skipped there,
-because step 1-3 is that test.
+The test_* functions of tests/test_tree.py and tests/test_lockstep.py run
+on the device as well, with a small stand-in for pytest. test_doctests is
+skipped there, because step 1-3 is that test. test_query.py and
+test_schema.py need decimal and datetime, which MicroPython lacks: there the
+doctests cover those types.
 
 Usage:
+    export PYTHONPATH=.    # this nodetree, not an installed one
     python3 tests/run_micropython.py --unix path/to/micropython
     python3 tests/run_micropython.py --port /dev/ttyACM0   # needs mpremote
 
@@ -34,9 +37,25 @@ import tempfile
 import nodetree
 
 TESTS = pathlib.Path(__file__).resolve().parent
+TEST_FILES = ("test_tree", "test_lockstep")
+
+# What MicroPython itself has no way to do.
+SKIP = (
+    "test_doctests",  # Steps 1 to 3.
+    "test_single_module",  # Types have no __module__.
+    # Files are read whole, not fed as they arrive.
+    "test_document_asyncio_stream",
+    "test_popping_the_open_element_is_safe",
+    "test_stream_pops_while_reading",
+)
+
+# Decimals are floats on MicroPython, and dates and times are str.
+STAND_INS = {
+    "<class 'datetime.time'>\n": "<class 'str'>\n",
+}
 
 # Runs on MicroPython. `CASES` is a list of (name, [source, ...]) and
-# `TREE` is the source of tests/test_tree.py; both are filled in below.
+# `TESTS` is a list of (name, source) of test files; both are filled in below.
 DEVICE_PRELUDE = r'''
 import sys
 
@@ -92,34 +111,56 @@ for name, examples in CASES:
             _emit('out', name, i, out)
 
 class _Raises:
-    def __init__(self, exc):
+    def __init__(self, exc, match):
         self.exc = exc
+        self.match = match
     def __enter__(self):
         return self
     def __exit__(self, kind, value, tb):
         if kind is None:
             raise AssertionError('DID NOT RAISE ' + self.exc.__name__)
+        if self.match and self.match not in str(value):
+            raise AssertionError('%r not in %r' % (self.match, str(value)))
         return issubclass(kind, self.exc)
 
+def _parametrize(names, values):
+    # A function has no attributes here, so the test becomes one that loops.
+    def decorate(test):
+        def run():
+            for v in values:
+                if ',' in names:
+                    test(*v)
+                else:
+                    test(v)
+        return run
+    return decorate
+
+class _Mark:
+    parametrize = staticmethod(_parametrize)
+
 class _Pytest:
+    mark = _Mark
+
     @staticmethod
-    def raises(exc):
-        return _Raises(exc)
+    def raises(exc, match=None):
+        return _Raises(exc, match)
 
 sys.modules['pytest'] = _Pytest
 # test_tree imports doctest at the top; only test_doctests uses it.
 sys.modules['doctest'] = _Pytest
-tree = {'__name__': 'test_tree'}
-exec(TREE, tree)
-for key in sorted(tree):
-    if not key.startswith('test_') or key == 'test_doctests':
-        continue
-    try:
-        tree[key]()
-    except Exception as e:
-        _emit('fail', key, 0, _exc_text(e))
-    else:
-        _emit('pass', key, 0, '')
+for module, source in TESTS:
+    env = {'__name__': module}
+    exec(source, env)
+    for key in sorted(env):
+        if not key.startswith('test_') or key in SKIP:
+            continue
+        name = module + '.' + key
+        try:
+            env[key]()
+        except Exception as e:
+            _emit('fail', name, 0, _exc_text(e))
+        else:
+            _emit('pass', name, 0, '')
 sys.stdout.write('@@ done\n')
 '''
 
@@ -133,10 +174,11 @@ def collect_doctests():
 
 def device_script(tests):
     cases = [(t.name, [ex.source for ex in t.examples]) for t in tests]
-    tree = (TESTS / "test_tree.py").read_text()
+    files = [(n, (TESTS / (n + ".py")).read_text()) for n in TEST_FILES]
     return (
         "CASES = " + repr(cases) + "\n"
-        + "TREE = " + repr(tree) + "\n"
+        + "TESTS = " + repr(files) + "\n"
+        + "SKIP = " + repr(SKIP) + "\n"
         + DEVICE_PRELUDE
     )
 
@@ -188,7 +230,8 @@ def check_example(example, result):
         if kind == "exc":
             out, exc = text.split("\x00", 1)
             return "raised " + exc
-        if checker.check_output(example.want, text, flags):
+        want = STAND_INS.get(example.want, example.want)
+        if checker.check_output(want, text, flags):
             return None
         return "expected %r, got %r" % (example.want, text)
     if kind != "exc":
@@ -235,16 +278,16 @@ def main():
         kind, text = results[(name, 0)]
         if kind == "fail":
             tree_failures += 1
-            print("FAIL  test_tree.%s: %s" % (name, text))
+            print("FAIL  %s: %s" % (name, text))
         elif args.verbose:
-            print("ok    test_tree.%s" % name)
+            print("ok    %s" % name)
 
     if not finished:
         print("The run did not finish. Device output:")
         print(stdout[-2000:])
         print(stderr[-2000:])
     print(
-        "doctests: %d of %d examples passed; test_tree: %d of %d passed"
+        "doctests: %d of %d examples passed; test files: %d of %d passed"
         % (examples - failures, examples, len(tree_names) - tree_failures, len(tree_names))
     )
     return 0 if finished and failures == 0 and tree_failures == 0 else 1

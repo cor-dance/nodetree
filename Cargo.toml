@@ -10,9 +10,12 @@ name = "nodetree"
 crate-type = ["staticlib"]
 
 [features]
-default = ["std"]
-std = ["exi/std"]
+default = ["std", "query"]
+# Pre-compression and compression need zlib, which needs std.
+std = ["exi/std", "exi/compression", "exege?/std"]
+# XPath, XQuery and XSLT.
+query = ["dep:exege"]
 
 [dependencies]
-exi = { version = "0.1.0", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
-exege = { version = "0.1.0" }
+exi = { version = "0.2.0", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
+exege = { version = "0.2.0", default-features = false, features = ["xml", "xslt", "xquery"], optional = true }

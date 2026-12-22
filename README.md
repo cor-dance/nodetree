@@ -22,10 +22,11 @@ original document. The spaces belong to the strings on either side of it.
 
 ## What works today
 
-This checkout provides one Python module with four types, `Document`, `Element`,
-`Comment` and `ProcessingInstruction`. It reads and writes XML using the
-[exi Rust crate](https://github.com/arcriley/exi). CPython and MicroPython
-share the tree implementation.
+One Python module holds the tree (`Document`, `Element`, `Comment`,
+`ProcessingInstruction`) and the types used with it. XML, EXI, schemas and
+grammars come from the [exi Rust crate](https://github.com/arcriley/exi), XPath,
+XQuery and XSLT from [exege](https://crates.io/crates/exege), which runs on the
+same tree. CPython and MicroPython share the implementation.
 
 ```pycon
 >>> doc = Document()
@@ -38,10 +39,63 @@ share the tree implementation.
 'tea & biscuits'
 ```
 
-`Document(source)` accepts XML as a string, UTF-8 bytes or an open file.
+`Document(source)` accepts XML as a string, bytes or an open file, and
+schema-less EXI as bytes.
 On CPython, `Document(reader)` also recognizes an asyncio stream reader.
 Your coroutine reads the chunks and calls `doc.feed(chunk)`, then `doc.feed()`
 at end of input. MicroPython currently handles file reads synchronously.
+
+| Python | Meaning |
+| --- | --- |
+| `elem['xmlns:s'] = Namespace(uri)` | Declare a namespace where XML does. |
+| `ns['title']`, `elem.name in ns` | Make a name in it, or test for one. |
+| `doc[XPath('//b')]`, `del doc[XPath('//b')]` | Select live nodes, or delete them. |
+| `doc[XQuery('...')]` | Select, or build new elements. |
+| `XSLT(sheet)(doc, title='x')` | Transform into a new `Document` or a `str`. |
+| `doc in schema`, `schema.errors(doc)` | Validate, or say what is wrong. |
+| `bytes(doc)`, `Grammar(schema).encode(doc)` | Write EXI. |
+
+An XPath is a third kind of key, after the int and the str. What it finds
+is part of the document:
+
+```pycon
+>>> from nodetree import Namespace, XPath
+>>> svg = Namespace('http://www.w3.org/2000/svg')
+>>> page = Document('<p>Hi<svg xmlns="http://www.w3.org/2000/svg"><title>A</title></svg></p>')
+>>> title, = page[XPath('//s:title', s=svg)]
+>>> title.name in svg
+True
+>>> title[0] = 'B'
+>>> print(page)
+<p>Hi<svg xmlns="http://www.w3.org/2000/svg"><title>B</title></svg></p>
+```
+
+A `Schema` reads like the documents it describes, with types where they have
+values. It comes from an XSD or from examples:
+
+```pycon
+>>> from nodetree import Grammar, Schema
+>>> reading = Document('<reading unit="C">21</reading>')
+>>> schema = Schema()
+>>> schema.learn(reading)
+>>> schema.root['unit'].type
+<class 'str'>
+>>> schema.root['unit'].type = ('C', 'F')
+>>> schema.errors(Document('<reading unit="K">294</reading>'))
+("<reading>: bad value for attribute 'unit'",)
+```
+
+A `Grammar` says how documents become EXI: `coding` is `'bit-packed'`,
+`'byte-aligned'`, `'pre-compression'` or `'compression'`, with or without a
+schema. `bytes(grammar)` is an `.exig` file that `Grammar()` reads back.
+
+```pycon
+>>> tiny = Grammar(schema, strict=True, bare=True)
+>>> len(str(reading)), len(bytes(reading)), len(tiny.encode(reading))
+(30, 23, 3)
+>>> tiny.decode(tiny.encode(reading))
+<reading unit="C">21</reading>
+```
 
 To try this checkout with CPython 3.11 or later, install Rust, a C compiler,
 Python development headers and setuptools. Run the following from the repository
@@ -213,94 +267,17 @@ input is open. `feed()` signals EOF and returns `True` on success. Malformed
 input, EOF inside an open element or more data after EOF raises `ValueError`.
 Start a fresh document after a parse error.
 
-### XML and EXI
+### EXI and queries
 
-The draft keeps `str(doc)` for XML. `doc.exi(*, grammar=None)` returns bytes.
-Select EXI explicitly on input so existing UTF-8 byte input keeps its meaning.
+Both are built: see [What works today](#what-works-today) and the docstrings.
+Three things differ from earlier versions of this draft:
 
-```python
-from nodetree import Document
-
-doc = Document('<reading unit="C">21</reading>')
-wire = doc.exi()
-reading = Document(wire, format='exi').root
-assert (reading['unit'], reading[0]) == ('C', '21')
-```
-
-With no grammar, use schema-less EXI. For a shared grammar, pass the same
-compiled `.exig` bytes as `grammar=` to the encoder and decoder. The caller
-supplies the grammar. If the stream identifies a grammar, a missing or
-mismatched grammar raises `ValueError`. The tree retains expanded names
-even when prefixes change.
-[EXI fidelity options](https://github.com/arcriley/exi#what-a-round-trip-keeps)
-affect comments, processing instructions and the spelling of typed values.
-The default fidelity choices still need review.
-
-### Where XPath, XQuery and XSLT fit
-
-This part depends on a Rust layer that has yet to be written. The proposed
-interface below shows how it could fit the tree. Its release schedule and
-the number of crates are open.
-
-```text
-nodetree               Python objects, edits and conversion of results
-XPath, XQuery, XSLT    expressions, queries and transformations
-exi::dom               shared tree, node identity and namespace bindings
-exi                    XML and EXI readers, writers and grammars
-```
-
-Ordinary edits go directly to `exi::dom`. The three languages share a
-[query data model](https://www.w3.org/TR/xpath-datamodel-31/) over that same
-tree. A program can select a node and edit it without making a round trip
-through XML. A small MicroPython build should be able to leave the engines out.
-
-```python
-from nodetree import Document, XPath, XQuery
-
-doc = Document('<shelf xmlns="urn:books"><book id="7"/><book id="8"/></shelf>')
-books = XPath('b:book[@id = $id]', namespaces={'b': 'urn:books'})
-book, = books(doc.root, id='7')
-book['read'] = 'yes'
-assert doc.root[0]['read'] == 'yes'
-
-unread = XQuery('declare namespace b = "urn:books"; '
-                'for $book in /b:shelf/b:book[empty(@read)] '
-                'return string($book/@id)')
-assert unread(doc) == ('8',)
-```
-
-- Compile once, then call the program with a document or element as context.
-  XPath prefixes come from the expression's namespace map. XQuery can declare
-  them in its prolog. Call arguments bind variables separately from source text.
-- XPath and XQuery return a tuple in result order, including `()` for no
-  matches and `(2,)` for a count of two. Selected elements stay live.
-  Attribute and text results become strings. Newly constructed elements are
-  independent of the input.
-
-XSLT takes a stylesheet document. The following transformation counts books
-in the same shelf and passes a label as a stylesheet parameter.
-
-```python
-from nodetree import XSLT
-
-stylesheet = Document("""
-<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
-                xmlns:b="urn:books">
-  <xsl:output method="text"/>
-  <xsl:param name="label"/>
-  <xsl:template match="/">
-    <xsl:value-of select="concat($label, count(b:shelf/b:book))"/>
-  </xsl:template>
-</xsl:stylesheet>""")
-count_books = XSLT(stylesheet)
-assert count_books(doc, label='Books: ') == 'Books: 2'
-```
-
-Text output returns a `str`. A transformation producing a single XML document
-returns a new `Document`. The source tree stays intact.
-
-The draft covers ordinary tree and scalar results. Language versions,
-additional result types and access to external resources remain open.
+- `bytes(doc)` writes EXI and `Document(bytes)` recognizes it, in place of
+  `doc.exi()` and `format='exi'`. No XML text starts with the byte that EXI
+  starts with, so byte input keeps its meaning. A `Grammar` replaces `grammar=`.
+- A query is a key, `doc[XPath('//b')]`, in place of a call, `xpath(doc)`. One
+  form then selects, tests and deletes. Calling a query binds its variables.
+- Prefixes are bound with `Namespace` keywords, in place of a dictionary.
 
 ## Contributing
 

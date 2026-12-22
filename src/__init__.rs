@@ -24,7 +24,16 @@ list of its children and a dict of its attributes.\n\
     >>> e = nodetree.Element('item')\n\
     >>> e['id'] = '42'\n\
     >>> e\n\
-    <item id=\"42\"/>\n\0";
+    <item id=\"42\"/>\n\
+\n\
+The other types are used with those:\n\
+\n\
+Namespace  a value for doc['xmlns:x'], and a maker of names: ns['item']\n\
+XPath      a key: doc[XPath('//item')], del doc[XPath('//item')]\n\
+XQuery     a key that can also build elements\n\
+XSLT       a function from one Document to another\n\
+Schema     the structure of a kind of document: doc in schema\n\
+Grammar    how a Document becomes EXI bytes, with or without a Schema\n\0";
 
 static CREDITS: &[u8] = b"\
 Copyright (C) 2010-2026 Arc Riley\n\
@@ -66,6 +75,16 @@ static TYPES: &[NodetreeTypePtr] = &[
     NodetreeTypePtr(&crate::Element::TYPE_DEF),
     NodetreeTypePtr(&crate::Comment::TYPE_DEF),
     NodetreeTypePtr(&crate::ProcessingInstruction::TYPE_DEF),
+    NodetreeTypePtr(&crate::Namespace::TYPE_DEF),
+    NodetreeTypePtr(&crate::Schema::TYPE_DEF),
+    NodetreeTypePtr(&crate::Declaration::TYPE_DEF),
+    NodetreeTypePtr(&crate::Grammar::TYPE_DEF),
+    #[cfg(feature = "query")]
+    NodetreeTypePtr(&crate::XPath::TYPE_DEF),
+    #[cfg(feature = "query")]
+    NodetreeTypePtr(&crate::XQuery::TYPE_DEF),
+    #[cfg(feature = "query")]
+    NodetreeTypePtr(&crate::XSLT::TYPE_DEF),
     NodetreeTypePtr::NULL,
 ];
 static CONSTANTS: &[NodetreeConstDef] = &[NodetreeConstDef::SENTINEL];

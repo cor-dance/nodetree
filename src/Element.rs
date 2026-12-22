@@ -1,27 +1,19 @@
-use alloc::boxed::Box;
-use alloc::rc::Rc;
+use alloc::format;
 use alloc::string::String;
-use core::cell::RefCell;
-use core::ffi::{c_char, c_void};
-use core::ptr;
-use core::slice;
-use core::str;
+use alloc::vec::Vec;
 
-use exi::dom::NodeId;
+use exi::dom::{Document, NodeId};
+use exi::Name;
 
 use crate::ffi::{
-    NodetreeErr, NodetreeMethodDef, NodetreePropDef, NodetreeResult, NodetreeTypeDef, NodetreeVal,
-    NodetreeValTag,
+    arity, callbacks, key_err, type_err, value_err, NodetreeMethodDef, NodetreePropDef,
+    NodetreeTypeDef, NodetreeVal, NodetreeValTag, Ret,
 };
-
-use crate::Comment::NodetreeComment;
-use crate::Document::{NodetreeDocInner, NodetreeStr};
-use crate::ProcessingInstruction::NodetreePI;
 use crate::node::{
-    child_to_result, nodetree_elem_append_comment, nodetree_elem_append_pi, nodetree_elem_child_del,
-    nodetree_elem_child_get, nodetree_elem_child_set_comment, nodetree_elem_child_set_elem,
-    nodetree_elem_child_set_pi, nodetree_elem_child_set_text, nodetree_elem_pop,
+    self, clark, free, hash_cb, is_ncname, node_val, parse_name, same_cb, strings, to_xml, Node,
+    Tree, TreeRef,
 };
+use crate::Namespace::Namespace;
 
 static ELEM_TYPE_DOC: &[u8] = b"\
 Element(name)\n\
@@ -39,12 +31,29 @@ child nodes (indexed by int) and attributes (indexed by str).\n\
     >>> e[0]\n\
     'hello '\n\
     >>> e[1]\n\
-    <baz/>\n\0";
+    <baz/>\n\
+\n\
+A Namespace is declared like an attribute, under the key XML spells it with:\n\
+\n\
+    >>> svg = nodetree.Namespace('http://www.w3.org/2000/svg')\n\
+    >>> e = nodetree.Element(svg['svg'])\n\
+    >>> e['xmlns:s'] = svg\n\
+    >>> e\n\
+    <s:svg xmlns:s=\"http://www.w3.org/2000/svg\"/>\n\
+\n\
+An XPath is a key too. It selects live nodes, and deletes them:\n\
+\n\
+    >>> e = nodetree.Document('<p>a <b>big</b> <b>dog</b></p>').root\n\
+    >>> e[nodetree.XPath('b')]\n\
+    (<b>big</b>, <b>dog</b>)\n\
+    >>> del e[nodetree.XPath('b[1]')]\n\
+    >>> e\n\
+    <p>a  <b>dog</b></p>\n\0";
 
 static ELEM_NAME_DOC: &[u8] = b"\
 Element.name\n\
 \n\
-Get or set the element's tag name.\n\
+Get or set the element's name, '{uri}name' when it is in a namespace.\n\
 \n\
     >>> import nodetree\n\
     >>> e = nodetree.Element('foo')\n\
@@ -52,12 +61,16 @@ Get or set the element's tag name.\n\
     'foo'\n\
     >>> e.name = 'bar'\n\
     >>> e\n\
-    <bar/>\n\0";
+    <bar/>\n\
+    >>> nodetree.Document('<s:a xmlns:s=\"urn:x\"/>').root.name\n\
+    '{urn:x}a'\n\0";
 
 static ELEM_APPEND_DOC: &[u8] = b"\
 Element.append(node)\n\
 \n\
 Append a text string, Element, Comment, or ProcessingInstruction child.\n\
+The child itself moves: every reference to it stays good. A node has one\n\
+parent, so pop() it from the old one first.\n\
 \n\
     >>> import nodetree\n\
     >>> e = nodetree.Element('foo')\n\
@@ -88,556 +101,270 @@ Remove and return a child node by index.\n\
         ...\n\
     IndexError: pop from empty Element\n\0";
 
-/// Opaque element handle referencing a `NodeId` inside a shared `NodetreeDocInner`.
-pub struct NodetreeElement {
-    pub(crate) doc: Rc<RefCell<NodetreeDocInner>>,
-    pub(crate) node: NodeId,
-}
+static ELEM_ITEMS_DOC: &[u8] = b"\
+Element.items()\n\
+\n\
+Return the namespace declarations and attributes as (name, value) pairs.\n\
+\n\
+    >>> import nodetree\n\
+    >>> e = nodetree.Document('<a xmlns:x=\"urn:x\" id=\"7\" x:k=\"v\"/>').root\n\
+    >>> e.items()\n\
+    (('xmlns:x', Namespace('urn:x')), ('id', '7'), ('{urn:x}k', 'v'))\n\0";
 
-/// Returns a null-terminated pointer to the `Element` type docstring.
-#[no_mangle]
-pub extern "C" fn nodetree_elem_doc() -> *const c_char {
-    ELEM_TYPE_DOC.as_ptr().cast::<c_char>()
-}
-
-/// Returns a null-terminated pointer to the `Element.name` property docstring.
-#[no_mangle]
-pub extern "C" fn nodetree_elem_name_doc() -> *const c_char {
-    ELEM_NAME_DOC.as_ptr().cast::<c_char>()
-}
-
-/// Returns a null-terminated pointer to the `Element.append` docstring.
-#[no_mangle]
-pub extern "C" fn nodetree_elem_append_doc() -> *const c_char {
-    ELEM_APPEND_DOC.as_ptr().cast::<c_char>()
-}
-
-/// Returns a null-terminated pointer to the `Element.pop` docstring.
-#[no_mangle]
-pub extern "C" fn nodetree_elem_pop_doc() -> *const c_char {
-    ELEM_POP_DOC.as_ptr().cast::<c_char>()
-}
-
-/// Allocates a standalone `NodetreeElement` with the given UTF-8 tag name.
-/// Returns null on invalid UTF-8, invalid name, or allocation failure.
+/// What a string key names.
 ///
-/// # Safety
-/// `ptr` must point to `len` readable UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_new(ptr: *const u8, len: usize) -> *mut NodetreeElement {
-    if ptr.is_null() || len == 0 {
-        return ptr::null_mut();
+/// XML spells a namespace declaration as an attribute, `xmlns` or
+/// `xmlns:prefix`. nodetree uses the same key, so a declaration cannot be
+/// confused with an attribute that happens to have the prefix's name.
+enum Key<'a> {
+    /// A declaration, `None` for the default namespace.
+    Declaration(Option<&'a str>),
+    Attribute(Name<'a>),
+}
+
+unsafe fn key(val: &NodetreeVal) -> Ret<Key<'_>> {
+    let s = val
+        .as_utf8()
+        .ok_or_else(|| type_err("attribute name must be UTF-8"))?;
+    if s == "xmlns" {
+        return Ok(Key::Declaration(None));
     }
-    let Ok(name) = str::from_utf8(slice::from_raw_parts(ptr, len)) else {
-        return ptr::null_mut();
-    };
-    let Some(doc) = NodetreeDocInner::new_empty() else {
-        return ptr::null_mut();
-    };
-    let node = {
-        let mut inner = doc.borrow_mut();
-        match inner.doc_mut().new_element(name) {
-            Ok(id) => id,
-            Err(_) => return ptr::null_mut(),
+    if let Some(prefix) = s.strip_prefix("xmlns:") {
+        if !is_ncname(prefix) {
+            return Err(value_err(format!("invalid namespace prefix '{prefix}'")));
         }
-    };
-    Box::into_raw(Box::new(NodetreeElement { doc, node }))
+        return Ok(Key::Declaration(Some(prefix)));
+    }
+    parse_name(s).map(Key::Attribute)
 }
 
-/// Frees a `NodetreeElement`.
-///
-/// # Safety
-/// `elem` must be null or a valid pointer returned by `nodetree_elem_new`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_free(elem: *mut NodetreeElement) {
-    if !elem.is_null() {
-        drop(Box::from_raw(elem));
+fn missing(what: &str) -> crate::ffi::Fail {
+    key_err(String::from(what))
+}
+
+/// `elem[name]`: an attribute's `str`, or a declaration's `Namespace`.
+pub(crate) unsafe fn attr_get(tree: &TreeRef, elem: NodeId, name: &NodetreeVal) -> Ret {
+    let t = tree.borrow();
+    let doc = t.doc();
+    let found = match key(name)? {
+        Key::Declaration(prefix) => doc
+            .namespaces(elem)
+            .into_iter()
+            .find(|(p, _)| *p == prefix)
+            .map(|(_, uri)| Namespace::val(uri)),
+        Key::Attribute(n) => doc.attribute(elem, n).map(NodetreeVal::string),
+    };
+    found.ok_or_else(|| missing(name.as_utf8().unwrap_or("")))
+}
+
+/// `elem[name] = val`, or `del elem[name]` without one.
+pub(crate) unsafe fn attr_set(
+    tree: &TreeRef,
+    elem: NodeId,
+    name: &NodetreeVal,
+    val: Option<&NodetreeVal>,
+) -> Ret<()> {
+    let mut t = tree.borrow_mut();
+    let doc = t.doc_mut();
+    match (key(name)?, val) {
+        (Key::Declaration(prefix), Some(val)) => {
+            let ns = val
+                .as_obj::<Namespace>(&crate::Namespace::TYPE_DEF)
+                .ok_or_else(|| type_err("a namespace declaration must be a Namespace"))?;
+            if prefix.is_none() && !ns.uri().is_empty() {
+                // An element in no namespace has no prefix, so a default
+                // namespace on it would rename it.
+                if doc.name(elem).is_some_and(|n| n.uri().is_empty()) {
+                    return Err(value_err(
+                        "the element is in no namespace, so it cannot declare a default one",
+                    ));
+                }
+            }
+            doc.declare_ns(elem, prefix, ns.uri())?;
+        }
+        (Key::Declaration(prefix), None) => {
+            let declared = doc.namespaces(elem).iter().any(|(p, _)| *p == prefix);
+            return Err(if declared {
+                value_err("a namespace declaration cannot be removed")
+            } else {
+                missing(name.as_utf8().unwrap_or(""))
+            });
+        }
+        (Key::Attribute(n), Some(val)) => {
+            if val
+                .as_obj::<Namespace>(&crate::Namespace::TYPE_DEF)
+                .is_some()
+            {
+                return Err(type_err(
+                    "declare a Namespace under the key 'xmlns' or 'xmlns:prefix'",
+                ));
+            }
+            let text = val
+                .as_utf8()
+                .ok_or_else(|| type_err("attribute value must be str or bytes"))?;
+            doc.set_attribute(elem, n, text)?;
+        }
+        (Key::Attribute(n), None) => {
+            if !doc.remove_attribute(elem, n) {
+                return Err(missing(name.as_utf8().unwrap_or("")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `name in elem`.
+pub(crate) unsafe fn attr_has(tree: &TreeRef, elem: NodeId, name: &NodetreeVal) -> bool {
+    let t = tree.borrow();
+    match key(name) {
+        Ok(Key::Declaration(prefix)) => t.doc().namespaces(elem).iter().any(|(p, _)| *p == prefix),
+        Ok(Key::Attribute(n)) => t.doc().attribute_node(elem, n).is_some(),
+        Err(_) => false,
     }
 }
 
-/// Serializes the element subtree to XML. Returns an empty `NodetreeStr` on error.
-///
-/// # Safety
-/// `elem` must be null or a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_to_xml(elem: *const NodetreeElement) -> NodetreeStr {
-    let Some(elem) = elem.as_ref() else {
-        return NodetreeStr::empty();
-    };
-    NodetreeDocInner::node_to_xml(&elem.doc, elem.node)
+unsafe fn new(args: &[NodetreeVal]) -> Ret {
+    arity(args, 1, 1, "Element() requires 1 string argument")?;
+    let name = args[0]
+        .as_utf8()
+        .ok_or_else(|| type_err("Element() expects str or bytes"))?;
+    let mut doc = Document::new(strings()?);
+    let id = doc.new_element(parse_name(name)?)?;
+    Ok(node_val(&Tree::from_doc(doc), id))
 }
 
-/// Returns the number of direct child nodes of the element.
-///
-/// # Safety
-/// `elem` must be null or a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_len(elem: *const NodetreeElement) -> usize {
-    let Some(elem) = elem.as_ref() else {
-        return 0;
-    };
-    let inner = elem.doc.borrow();
-    inner.doc().children(elem.node).count()
+unsafe extern "C" fn len_cb(handle: *const core::ffi::c_void) -> isize {
+    let n = &*handle.cast::<Node>();
+    let tree = n.tree();
+    let t = tree.borrow();
+    t.children(n.id()).count() as isize
 }
 
-/// Returns the element's tag name.
-///
-/// # Safety
-/// `elem` must be null or a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_name_get(elem: *const NodetreeElement) -> NodetreeStr {
-    let Some(elem) = elem.as_ref() else {
-        return NodetreeStr::empty();
-    };
-    let inner = elem.doc.borrow();
-    let name = inner.doc().node_name(elem.node);
-    NodetreeStr::from_string(String::from(name))
-}
-
-/// Renames the element. Returns `false` on invalid UTF-8 or error.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`, and `ptr` must point
-/// to `len` readable UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_name_set(
-    elem: *mut NodetreeElement,
-    ptr: *const u8,
-    len: usize,
-) -> bool {
-    let Some(elem) = elem.as_mut() else {
-        return false;
-    };
-    if ptr.is_null() || len == 0 {
-        return false;
+unsafe fn contains(n: &Node, k: &NodetreeVal) -> Ret {
+    #[cfg(feature = "query")]
+    if let Some(found) = crate::XPath::test(&n.tree(), n.id(), k)? {
+        return Ok(NodetreeVal::bool(found));
     }
-    let Ok(name) = str::from_utf8(slice::from_raw_parts(ptr, len)) else {
-        return false;
-    };
-    elem.doc.borrow_mut().doc_mut().rename(elem.node, name).is_ok()
+    Ok(NodetreeVal::bool(attr_has(&n.tree(), n.id(), k)))
 }
 
-/// Appends a UTF-8 text node to the element. Returns `false` on error.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`, and if `len > 0`,
-/// `ptr` must point to `len` readable UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_append_text(
-    elem: *mut NodetreeElement,
-    ptr: *const u8,
-    len: usize,
-) -> bool {
-    let Some(elem) = elem.as_mut() else {
-        return false;
-    };
-    let text = if len == 0 {
-        ""
-    } else if ptr.is_null() {
-        return false;
-    } else {
-        let Ok(s) = str::from_utf8(slice::from_raw_parts(ptr, len)) else {
-            return false;
+unsafe fn getitem(n: &Node, k: &NodetreeVal) -> Ret {
+    match k.tag {
+        NodetreeValTag::Int => return node::get(&n.tree(), n.id(), k.int_val),
+        NodetreeValTag::Str | NodetreeValTag::Bytes => return attr_get(&n.tree(), n.id(), k),
+        _ => {}
+    }
+    #[cfg(feature = "query")]
+    if let Some(found) = crate::XPath::select(&n.tree(), n.id(), k)? {
+        return Ok(found);
+    }
+    Err(type_err("Element indices must be int, str or XPath"))
+}
+
+unsafe fn setitem(n: &Node, k: &NodetreeVal, val: Option<&NodetreeVal>) -> Ret<()> {
+    match k.tag {
+        NodetreeValTag::Int => return node::set(&n.tree(), n.id(), k.int_val, val),
+        NodetreeValTag::Str | NodetreeValTag::Bytes => return attr_set(&n.tree(), n.id(), k, val),
+        _ => {}
+    }
+    #[cfg(feature = "query")]
+    if crate::XPath::delete(&n.tree(), n.id(), k, val)? {
+        return Ok(());
+    }
+    Err(type_err("Element indices must be int, str or XPath"))
+}
+
+unsafe fn append(n: &Node, args: &[NodetreeVal]) -> Ret {
+    arity(args, 1, 1, "append() takes 1 argument")?;
+    node::append(&n.tree(), n.id(), &args[0])?;
+    Ok(NodetreeVal::none())
+}
+
+unsafe fn pop(n: &Node, args: &[NodetreeVal]) -> Ret {
+    node::pop(&n.tree(), n.id(), args, "Element")
+}
+
+fn items(n: &Node, args: &[NodetreeVal]) -> Ret {
+    arity(args, 0, 0, "items() takes no arguments")?;
+    let tree = n.tree();
+    let t = tree.borrow();
+    let doc = t.doc();
+    let mut out: Vec<NodetreeVal> = Vec::new();
+    for (prefix, uri) in doc.namespaces(n.id()) {
+        let key = match prefix {
+            Some(p) => format!("xmlns:{p}"),
+            None => String::from("xmlns"),
         };
-        s
-    };
-    let mut inner = elem.doc.borrow_mut();
-    let text_id = inner.doc_mut().new_text(text);
-    inner.doc_mut().append_child(elem.node, text_id).is_ok()
+        out.push(NodetreeVal::tuple(alloc::vec![
+            NodetreeVal::string(key),
+            Namespace::val(uri)
+        ]));
+    }
+    for a in doc.attributes(n.id()) {
+        let name = doc.name(a).map(clark).unwrap_or_default();
+        out.push(NodetreeVal::tuple(alloc::vec![
+            NodetreeVal::string(name),
+            NodetreeVal::string(doc.content(a))
+        ]));
+    }
+    Ok(NodetreeVal::tuple(out))
 }
 
-/// Appends a child `NodetreeElement` to this element. If the child belongs to a
-/// different document, it is imported into this element's document and updated
-/// to reference the imported node.
-///
-/// # Safety
-/// `elem` and `child` must be valid pointers to `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_append_elem(
-    elem: *mut NodetreeElement,
-    child: *mut NodetreeElement,
-) -> bool {
-    let (Some(elem), Some(child)) = (elem.as_mut(), child.as_mut()) else {
-        return false;
-    };
-
-    if Rc::ptr_eq(&elem.doc, &child.doc) {
-        let mut inner = elem.doc.borrow_mut();
-        let node = match inner.doc_mut().copy(child.node, true) {
-            Ok(copied) => copied,
-            Err(_) => return false,
-        };
-        return inner.doc_mut().append_child(elem.node, node).is_ok();
-    }
-
-    let imported = {
-        let mut target = elem.doc.borrow_mut();
-        let source = child.doc.borrow();
-        match target.doc_mut().import(source.doc(), child.node, true) {
-            Ok(id) => id,
-            Err(_) => return false,
-        }
-    };
-
-    if elem.doc.borrow_mut().doc_mut().append_child(elem.node, imported).is_err() {
-        return false;
-    }
-
-    child.doc = Rc::clone(&elem.doc);
-    child.node = imported;
-    true
+fn name(n: &Node) -> Ret {
+    let tree = n.tree();
+    let t = tree.borrow();
+    let name = t.doc().name(n.id()).map(clark).unwrap_or_default();
+    Ok(NodetreeVal::string(name))
 }
 
-/// Gets an attribute on the element. Returns `NodetreeStr { ptr: null, .. }` if missing.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_attr_get(
-    elem: *const NodetreeElement,
-    key_ptr: *const u8,
-    key_len: usize,
-) -> NodetreeStr {
-    let Some(elem) = elem.as_ref() else {
-        return NodetreeStr::empty();
-    };
-    if key_ptr.is_null() || key_len == 0 {
-        return NodetreeStr::empty();
-    }
-    let Ok(key) = str::from_utf8(slice::from_raw_parts(key_ptr, key_len)) else {
-        return NodetreeStr::empty();
-    };
-    elem.doc.borrow().attr_get(elem.node, key)
+unsafe fn set_name(n: &Node, val: Option<&NodetreeVal>) -> Ret<()> {
+    let name = val
+        .ok_or_else(|| type_err("cannot delete name property"))?
+        .as_utf8()
+        .ok_or_else(|| type_err("name property must be a string"))?;
+    let name = parse_name(name)?;
+    n.tree().borrow_mut().doc_mut().rename(n.id(), name)?;
+    Ok(())
 }
 
-/// Sets an attribute on the element.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_attr_set(
-    elem: *mut NodetreeElement,
-    key_ptr: *const u8,
-    key_len: usize,
-    val_ptr: *const u8,
-    val_len: usize,
-) -> bool {
-    let Some(elem) = elem.as_mut() else {
-        return false;
-    };
-    if key_ptr.is_null() || key_len == 0 {
-        return false;
-    }
-    let Ok(key) = str::from_utf8(slice::from_raw_parts(key_ptr, key_len)) else {
-        return false;
-    };
-    let val = if val_len == 0 || val_ptr.is_null() {
-        ""
-    } else {
-        let Ok(s) = str::from_utf8(slice::from_raw_parts(val_ptr, val_len)) else {
-            return false;
-        };
-        s
-    };
-    elem.doc.borrow_mut().attr_set(elem.node, key, val)
-}
-
-/// Removes an attribute from the element.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_attr_del(
-    elem: *mut NodetreeElement,
-    key_ptr: *const u8,
-    key_len: usize,
-) -> bool {
-    let Some(elem) = elem.as_mut() else {
-        return false;
-    };
-    if key_ptr.is_null() || key_len == 0 {
-        return false;
-    }
-    let Ok(key) = str::from_utf8(slice::from_raw_parts(key_ptr, key_len)) else {
-        return false;
-    };
-    elem.doc.borrow_mut().attr_del(elem.node, key)
-}
-
-/// Returns `true` if the element has the named attribute.
-///
-/// # Safety
-/// `elem` must be a valid pointer to a `NodetreeElement`.
-#[no_mangle]
-pub unsafe extern "C" fn nodetree_elem_attr_has(
-    elem: *const NodetreeElement,
-    key_ptr: *const u8,
-    key_len: usize,
-) -> bool {
-    let Some(elem) = elem.as_ref() else {
-        return false;
-    };
-    if key_ptr.is_null() || key_len == 0 {
-        return false;
-    }
-    let Ok(key) = str::from_utf8(slice::from_raw_parts(key_ptr, key_len)) else {
-        return false;
-    };
-    elem.doc.borrow().attr_has(elem.node, key)
-}
-
-unsafe extern "C" fn elem_new_cb(argc: usize, argv: *const NodetreeVal) -> NodetreeResult {
-    if argc != 1 || argv.is_null() {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"Element() requires 1 string argument\0");
-    }
-    let Some(name) = (*argv).as_utf8() else {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"Element() expects str or bytes\0");
-    };
-    let ptr = nodetree_elem_new(name.as_ptr(), name.len());
-    if ptr.is_null() {
-        return NodetreeResult::err(NodetreeErr::ValueError, b"invalid element name\0");
-    }
-    NodetreeResult::ok(NodetreeVal::obj(ptr.cast::<c_void>(), &TYPE_DEF))
-}
-
-unsafe extern "C" fn elem_free_cb(handle: *mut c_void) {
-    nodetree_elem_free(handle.cast::<NodetreeElement>());
-}
-
-unsafe extern "C" fn elem_str_cb(handle: *const c_void) -> NodetreeResult {
-    let s = nodetree_elem_to_xml(handle.cast::<NodetreeElement>());
-    NodetreeResult::ok(NodetreeVal::from_str(s))
-}
-
-unsafe extern "C" fn elem_len_cb(handle: *const c_void) -> isize {
-    nodetree_elem_len(handle.cast::<NodetreeElement>()) as isize
-}
-
-unsafe extern "C" fn elem_contains_cb(
-    handle: *const c_void,
-    key: *const NodetreeVal,
-) -> NodetreeResult {
-    if key.is_null() {
-        return NodetreeResult::ok(NodetreeVal::bool(false));
-    }
-    let Some(k) = (*key).as_utf8() else {
-        return NodetreeResult::ok(NodetreeVal::bool(false));
-    };
-    let has = nodetree_elem_attr_has(handle.cast::<NodetreeElement>(), k.as_ptr(), k.len());
-    NodetreeResult::ok(NodetreeVal::bool(has))
-}
-
-unsafe extern "C" fn elem_getitem_cb(
-    handle: *const c_void,
-    key: *const NodetreeVal,
-) -> NodetreeResult {
-    if key.is_null() {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"invalid index\0");
-    }
-    let elem = handle.cast::<NodetreeElement>();
-    match (*key).tag {
-        NodetreeValTag::Int => child_to_result(nodetree_elem_child_get(elem, (*key).int_val)),
-        NodetreeValTag::Str | NodetreeValTag::Bytes => {
-            let Some(k) = (*key).as_utf8() else {
-                return NodetreeResult::err(NodetreeErr::TypeError, b"attribute name must be UTF-8\0");
-            };
-            let val = nodetree_elem_attr_get(elem, k.as_ptr(), k.len());
-            if val.ptr.is_null() {
-                return NodetreeResult::err(NodetreeErr::KeyError, b"attribute not found\0");
-            }
-            NodetreeResult::ok(NodetreeVal::from_str(val))
-        }
-        _ => NodetreeResult::err(NodetreeErr::TypeError, b"Element indices must be int or str\0"),
-    }
-}
-
-unsafe extern "C" fn elem_setitem_cb(
-    handle: *mut c_void,
-    key: *const NodetreeVal,
-    val: *const NodetreeVal,
-) -> NodetreeResult {
-    if key.is_null() {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"invalid index\0");
-    }
-    let elem = handle.cast::<NodetreeElement>();
-    match (*key).tag {
-        NodetreeValTag::Int => {
-            let idx = (*key).int_val;
-            if val.is_null() {
-                if !nodetree_elem_child_del(elem, idx) {
-                    return NodetreeResult::err(
-                        NodetreeErr::IndexError,
-                        b"child index out of range\0",
-                    );
-                }
-                return NodetreeResult::ok_none();
-            }
-            let v = &*val;
-            let ok = match v.tag {
-                NodetreeValTag::Str | NodetreeValTag::Bytes => {
-                    let Some(s) = v.as_utf8() else {
-                        return NodetreeResult::err(
-                            NodetreeErr::TypeError,
-                            b"child text must be UTF-8\0",
-                        );
-                    };
-                    nodetree_elem_child_set_text(elem, idx, s.as_ptr(), s.len())
-                }
-                NodetreeValTag::Obj if v.type_def == &TYPE_DEF => {
-                    nodetree_elem_child_set_elem(elem, idx, v.ptr.cast::<NodetreeElement>())
-                }
-                NodetreeValTag::Obj if v.type_def == &super::Comment::TYPE_DEF => {
-                    nodetree_elem_child_set_comment(elem, idx, v.ptr.cast::<NodetreeComment>())
-                }
-                NodetreeValTag::Obj if v.type_def == &super::ProcessingInstruction::TYPE_DEF => {
-                    nodetree_elem_child_set_pi(elem, idx, v.ptr.cast::<NodetreePI>())
-                }
-                _ => {
-                    return NodetreeResult::err(NodetreeErr::TypeError, b"Unsupported XML type\0");
-                }
-            };
-            if !ok {
-                return NodetreeResult::err(NodetreeErr::IndexError, b"child index out of range\0");
-            }
-            NodetreeResult::ok_none()
-        }
-        NodetreeValTag::Str | NodetreeValTag::Bytes => {
-            let Some(k) = (*key).as_utf8() else {
-                return NodetreeResult::err(NodetreeErr::TypeError, b"attribute name must be UTF-8\0");
-            };
-            if val.is_null() {
-                if !nodetree_elem_attr_del(elem, k.as_ptr(), k.len()) {
-                    return NodetreeResult::err(NodetreeErr::KeyError, b"attribute not found\0");
-                }
-                return NodetreeResult::ok_none();
-            }
-            let Some(v_str) = (*val).as_utf8() else {
-                return NodetreeResult::err(
-                    NodetreeErr::TypeError,
-                    b"attribute value must be str or bytes\0",
-                );
-            };
-            if !nodetree_elem_attr_set(elem, k.as_ptr(), k.len(), v_str.as_ptr(), v_str.len()) {
-                return NodetreeResult::err(NodetreeErr::ValueError, b"failed to set attribute\0");
-            }
-            NodetreeResult::ok_none()
-        }
-        _ => NodetreeResult::err(NodetreeErr::TypeError, b"Element indices must be int or str\0"),
-    }
-}
-
-unsafe extern "C" fn elem_append_cb(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const NodetreeVal,
-) -> NodetreeResult {
-    if argc != 1 || argv.is_null() {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"append() takes 1 argument\0");
-    }
-    let elem = handle.cast::<NodetreeElement>();
-    let item = &*argv;
-    let ok = match item.tag {
-        NodetreeValTag::Str | NodetreeValTag::Bytes => {
-            let Some(s) = item.as_utf8() else {
-                return NodetreeResult::err(NodetreeErr::TypeError, b"text must be UTF-8\0");
-            };
-            nodetree_elem_append_text(elem, s.as_ptr(), s.len())
-        }
-        NodetreeValTag::Obj if item.type_def == &TYPE_DEF => {
-            nodetree_elem_append_elem(elem, item.ptr.cast::<NodetreeElement>())
-        }
-        NodetreeValTag::Obj if item.type_def == &super::Comment::TYPE_DEF => {
-            nodetree_elem_append_comment(elem, item.ptr.cast::<NodetreeComment>())
-        }
-        NodetreeValTag::Obj if item.type_def == &super::ProcessingInstruction::TYPE_DEF => {
-            nodetree_elem_append_pi(elem, item.ptr.cast::<NodetreePI>())
-        }
-        _ => return NodetreeResult::err(NodetreeErr::TypeError, b"Unsupported XML type\0"),
-    };
-    if !ok {
-        return NodetreeResult::err(NodetreeErr::ValueError, b"failed to append child\0");
-    }
-    NodetreeResult::ok_none()
-}
-
-unsafe extern "C" fn elem_pop_cb(
-    handle: *mut c_void,
-    argc: usize,
-    argv: *const NodetreeVal,
-) -> NodetreeResult {
-    if argc > 1 {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"pop() takes at most 1 argument\0");
-    }
-    let elem = handle.cast::<NodetreeElement>();
-    if nodetree_elem_len(elem) == 0 {
-        return NodetreeResult::err(NodetreeErr::IndexError, b"pop from empty Element\0");
-    }
-    let idx = if argc == 1 && !argv.is_null() {
-        if (*argv).tag != NodetreeValTag::Int {
-            return NodetreeResult::err(NodetreeErr::TypeError, b"pop() index must be int\0");
-        }
-        (*argv).int_val
-    } else {
-        -1
-    };
-    child_to_result(nodetree_elem_pop(elem, idx))
-}
-
-unsafe extern "C" fn elem_name_get_cb(handle: *const c_void) -> NodetreeResult {
-    let s = nodetree_elem_name_get(handle.cast::<NodetreeElement>());
-    NodetreeResult::ok(NodetreeVal::from_str(s))
-}
-
-unsafe extern "C" fn elem_name_set_cb(
-    handle: *mut c_void,
-    val: *const NodetreeVal,
-) -> NodetreeResult {
-    if val.is_null() {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"cannot delete name property\0");
-    }
-    let Some(name) = (*val).as_utf8() else {
-        return NodetreeResult::err(NodetreeErr::TypeError, b"name property must be a string\0");
-    };
-    if !nodetree_elem_name_set(handle.cast::<NodetreeElement>(), name.as_ptr(), name.len()) {
-        return NodetreeResult::err(NodetreeErr::ValueError, b"invalid element name\0");
-    }
-    NodetreeResult::ok_none()
+callbacks! { Node;
+    new new_cb = new;
+    free free_cb = free;
+    get str_cb = to_xml;
+    item contains_cb = contains;
+    item getitem_cb = getitem;
+    setitem setitem_cb = setitem;
+    method append_cb = append;
+    method items_cb = items;
+    method pop_cb = pop;
+    get name_cb = name;
+    set set_name_cb = set_name;
 }
 
 static METHODS: &[NodetreeMethodDef] = &[
-    NodetreeMethodDef::new(b"append\0", ELEM_APPEND_DOC, elem_append_cb),
-    NodetreeMethodDef::new(b"pop\0", ELEM_POP_DOC, elem_pop_cb),
+    NodetreeMethodDef::new(b"append\0", ELEM_APPEND_DOC, append_cb),
+    NodetreeMethodDef::new(b"items\0", ELEM_ITEMS_DOC, items_cb),
+    NodetreeMethodDef::new(b"pop\0", ELEM_POP_DOC, pop_cb),
     NodetreeMethodDef::SENTINEL,
 ];
 
 static PROPS: &[NodetreePropDef] = &[
-    NodetreePropDef {
-        name: b"name\0".as_ptr().cast::<c_char>(),
-        doc: ELEM_NAME_DOC.as_ptr().cast::<c_char>(),
-        get: Some(elem_name_get_cb),
-        set: Some(elem_name_set_cb),
-    },
+    NodetreePropDef::new(b"name\0", ELEM_NAME_DOC, name_cb, Some(set_name_cb)),
     NodetreePropDef::SENTINEL,
 ];
 
 /// Type descriptor for `nodetree.Element`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
-    name: b"Element\0".as_ptr().cast::<c_char>(),
-    full_name: b"nodetree.Element\0".as_ptr().cast::<c_char>(),
-    doc: ELEM_TYPE_DOC.as_ptr().cast::<c_char>(),
-    accepts_stream: false,
-    new_fn: Some(elem_new_cb),
-    free_fn: Some(elem_free_cb),
-    str_fn: Some(elem_str_cb),
-    len_fn: Some(elem_len_cb),
-    contains_fn: Some(elem_contains_cb),
-    getitem_fn: Some(elem_getitem_cb),
-    setitem_fn: Some(elem_setitem_cb),
+    new_fn: Some(new_cb),
+    free_fn: Some(free_cb),
+    str_fn: Some(str_cb),
+    len_fn: Some(len_cb),
+    contains_fn: Some(contains_cb),
+    getitem_fn: Some(getitem_cb),
+    setitem_fn: Some(setitem_cb),
     methods: METHODS.as_ptr(),
     props: PROPS.as_ptr(),
-    base_type: ptr::null(),
-    is_exception: false,
-    basetype: false,
-    init_fn: None,
-    new_kw_names: ptr::null(),
+    eq_fn: Some(same_cb),
+    hash_fn: Some(hash_cb),
+    ..NodetreeTypeDef::new(b"Element\0", b"nodetree.Element\0", ELEM_TYPE_DOC)
 };

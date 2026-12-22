@@ -11,7 +11,7 @@
 ## Import behavior
 
 - `nodetree` is a single module with no subpackages, so `import nodetree` works on every port and no `MICROPY_MODULE_BUILTIN_SUBPACKAGES` setting is needed.
-- `Document`, `Element`, `Comment` and `ProcessingInstruction` are resolved on first access from `nodetree_root_module()` through `MP_REGISTER_MODULE_DELEGATION`. Because the module globals are a ROM dict, `dir(nodetree)` lists only the static keys (`__name__`, `version`), even though the four types are available.
+- The types are resolved on first access from `nodetree_root_module()` through `MP_REGISTER_MODULE_DELEGATION`. Because the module globals are a ROM dict, `dir(nodetree)` lists only the static keys (`__name__`, `version`), even though the types are available.
 
 ## Local `ports/unix` test build (in `target/`)
 
