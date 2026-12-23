@@ -178,7 +178,10 @@ impl Tree {
 }
 
 /// `top` and everything below it, in document order.
-fn branch<'d>(doc: &'d Document<'static>, top: NodeId) -> impl Iterator<Item = NodeId> + 'd {
+pub(crate) fn branch<'d>(
+    doc: &'d Document<'static>,
+    top: NodeId,
+) -> impl Iterator<Item = NodeId> + 'd {
     let mut next = Some(top);
     core::iter::from_fn(move || {
         let n = next?;

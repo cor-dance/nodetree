@@ -83,9 +83,7 @@ def test_namespaces():
         with pytest.raises(ValueError, match="unbound prefix 'q'"):
             XQuery(source)
     assert doc[XPath("'//q:c'")] == doc[XQuery("'//q:c'")] == ("//q:c",)
-    with pytest.raises(ValueError, match="unbound prefix 'q'"):
-        XQuery("<o xmlns:q='urn:b'>{//q:c}</o>")
-    (built,) = doc[XQuery("<q:o xmlns:q='urn:b'>{//q:c}</q:o>", q=b)]
+    (built,) = doc[XQuery("<q:o xmlns:q='urn:b'>{//q:c}</q:o>")]
     assert built.name == b["o"] and built[0].name == b["c"]
 
 
@@ -156,20 +154,67 @@ def test_xquery_nested_constructors():
 
 
 @pytest.mark.parametrize(
-    "source",
+    "source, expected",
     [
-        "let $n := <n/> return $n",
-        "let $n := <n/> return <o>{$n}</o>",
-        "declare variable $n := <n/>; $n",
-        "declare function local:f() { <n/> }; local:f()",
-        "comment {'x'}",
-        "//t, <n/>",
+        ("let $n := <n/> return $n", "<n/>"),
+        ("let $n := <n/> return <o>{$n}</o>", "<o><n/></o>"),
+        ("declare variable $n := <n/>; $n", "<n/>"),
+        ("declare function local:f() { <n/> }; local:f()", "<n/>"),
+        ("comment {'x'}", "<!--x-->"),
+        ("processing-instruction p {'x'}", "<?p x?>"),
+        ("document {<x/>}", "<x/>"),
     ],
 )
-def test_xquery_refuses_what_would_be_wrong(source):
-    """exege 0.2 answers these with nodes of the source document."""
-    with pytest.raises(ValueError, match="XQuery:"):
+def test_xquery_constructors(source, expected):
+    (node,) = Document(SHOP)[XQuery(source)]
+    assert str(node) == expected
+
+
+def test_mixed_results_and_identity():
+    doc = Document(SHOP)
+    live, made, again, child, text, attr = doc.root[0][
+        XQuery("let $n := <n><c/></n> return (t, $n, [$n], $n/c, text {'x'}, attribute k {'y'})")
+    ]
+    assert live == doc.root[0][0]
+    assert (text, attr) == ("x", "y")
+    assert again == [made]
+    assert child == made[0]
+    live.append("!")
+    doc.root.append(made)
+    child.append("moved")
+    assert str(doc.root[-1]) == "<n><c>moved</c></n>"
+    assert doc.root[0][0][-1] == "!"
+
+
+def test_query_bindings_and_imports():
+    doc = Document(SHOP)
+    module = 'module namespace m = "urn:m"; declare function m:add($x) { $x + 1 };'
+    source = 'import module namespace m = "urn:m"; m:add($n)'
+    q = XQuery(source, imports={"urn:m": module})
+    assert doc[q(n=4)] == (5,)
+    with pytest.raises(ValueError, match="XPST0008"):
+        doc[q]
+    with pytest.raises(ValueError, match="XQST0059"):
         XQuery(source)
+    with pytest.raises(TypeError):
+        XQuery("1", imports={"urn:m": 2})
+    assert doc[XQuery("$imports", imports=3)] == (3,)
+
+
+def test_xquery_output():
+    doc = Document(SHOP)
+    output = Namespace("http://www.w3.org/2010/xslt-xquery-serialization")
+    q = XQuery('declare option output:method "json"; [count(book)]', output=output)
+    assert doc.root[q] == ([2],)
+    assert q.serialize(doc.root) == "[2]"
+    assert q.serialize(doc) == "[0]"
+    with pytest.raises(TypeError):
+        q.serialize("xml")
+
+
+def test_xpath_unbound_in_unused_branch():
+    with pytest.raises(ValueError, match="XPST0081"):
+        Document(SHOP)[XPath("if (true()) then 1 else //q:c")]
 
 
 @pytest.mark.parametrize(
@@ -228,3 +273,88 @@ def test_xslt_second_document_is_an_error():
     )
     with pytest.raises(ValueError, match="b.xml"):
         sheet(Document("<x/>"))
+
+
+@pytest.mark.parametrize("kind", [XPath, XQuery])
+def test_live_collections(kind):
+    a, b = Document("<a/>"), Document("<b/>")
+    q = kind("collection('urn:s') ! *", collections={"urn:s": (a, b, a)})
+    assert a[q] == (a.root, b.root, a.root)
+    # A path removes duplicate nodes, unlike the simple map operator.
+    assert a[kind("collection()/*", collections={"": [a, b, a]})] == (a.root, b.root)
+    a[q][1]["k"] = "attached"
+    assert b["k"] == "attached"
+    assert b[q(collections={"urn:s": [a]})] == (a.root,)
+    with pytest.raises(TypeError):
+        kind("collection()", collections={"": [1]})
+    if kind is XPath:
+        with pytest.raises(TypeError):
+            del a[q]
+        assert str(a) == "<a/>"
+
+
+def test_xquery_document_children():
+    doc = Document("<r/>")
+    nodes = doc[XQuery("document {<a/>, <b/>}/*")]
+    for node in nodes:
+        doc.root.append(node)
+    assert str(doc) == "<r><a/><b/></r>"
+    whole, child = doc[XQuery("let $d := document {<a/>} return ($d, $d/a)")]
+    assert whole.root == child
+    with pytest.raises(ValueError, match="serialization"):
+        doc[XQuery("document {<a/>, <b/>}")]
+
+
+def test_xslt_serialization():
+    sheet = XSLT(f"""<xsl:stylesheet {XSL}>
+      <xsl:output method="text" normalization-form="NFC"/>
+      <xsl:template match="/">e&#x301;</xsl:template>
+    </xsl:stylesheet>""")
+    assert sheet(Document("<a/>")) == "é"
+
+
+def test_xslt_10_compatibility():
+    sheet = XSLT("""<xsl:stylesheet version="1.0"
+            xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+        <xsl:output method="text"/>
+        <xsl:template match="/"><xsl:value-of select="//t"/></xsl:template>
+    </xsl:stylesheet>""")
+    assert sheet(Document(SHOP)) == "Emma"
+
+
+def test_constructed_child_returned_before_parent():
+    doc = Document("<root/>")
+    child, parent = doc[XQuery("let $n := <a><b/></a> return ($n/b, $n)")]
+    assert parent[0] == child
+    (standalone,) = doc[XQuery("document {<a/>}/a")]
+    doc.root.append(standalone)
+    assert standalone == doc.root[0]
+
+
+def test_xpath_dynamic_module():
+    modules = {"urn:m": 'module namespace m = "urn:m"; declare variable $m:v := 3;'}
+    q = XPath("load-xquery-module('urn:m')?variables?*", imports=modules)
+    assert Document("<a/>")[q] == (3,)
+
+
+def test_collection_delete_once():
+    doc = Document("<a><b/></a>")
+    both = XPath("collection() ! a/b", collections={"": (doc, doc)})
+    assert doc[both] == (doc.root[0], doc.root[0])
+    del doc[both]
+    assert str(doc) == "<a/>"
+
+
+def test_xquery_group_and_catch():
+    doc = Document("<r><n>2</n><n>1</n><n>2</n></r>")
+    query = XQuery("""
+        for $n in /r/n
+        group by $v := string($n)
+        order by $v
+        return <group value="{$v}">{count($n)}</group>
+    """)
+    assert tuple(map(str, doc[query])) == (
+        '<group value="1">1</group>',
+        '<group value="2">2</group>',
+    )
+    assert doc[XQuery("try { 1 idiv 0 } catch * { 42 }")] == (42,)

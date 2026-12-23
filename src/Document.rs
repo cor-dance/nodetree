@@ -251,7 +251,7 @@ unsafe fn getitem(doc: &Handle, k: &NodetreeVal) -> Ret {
         return Ok(found);
     }
     #[cfg(feature = "query")]
-    if let Some(found) = crate::XQuery::select(&tree, k)? {
+    if let Some(found) = crate::XQuery::select(&tree, top(doc), k)? {
         return Ok(found);
     }
     Err(type_err(

@@ -50,8 +50,9 @@ at end of input. MicroPython currently handles file reads synchronously.
 | `elem['xmlns:s'] = Namespace(uri)` | Declare a namespace where XML does. |
 | `ns['title']`, `elem.name in ns` | Make a name in it, or test for one. |
 | `doc[XPath('//b')]`, `del doc[XPath('//b')]` | Select live nodes, or delete them. |
-| `doc[XQuery('...')]` | Select, or build new elements. |
-| `XSLT(sheet)(doc, title='x')` | Transform into a new `Document` or a `str`. |
+| `node[XQuery('...')]` | Mix live nodes, new branches and values in one tuple. |
+| `query.serialize(node)` | Apply the XQuery output declarations and return a string. |
+| `XSLT(sheet)(doc, title='x')` | Return a new document, or a string for text, JSON or adaptive output. |
 | `doc in schema`, `schema.errors(doc)` | Validate, or say what is wrong. |
 | `bytes(doc)`, `Grammar(schema).encode(doc)` | Write EXI. |
 
@@ -69,6 +70,31 @@ True
 >>> print(page)
 <p>Hi<svg xmlns="http://www.w3.org/2000/svg"><title>B</title></svg></p>
 ```
+
+XPath and XQuery both start at the document or element being indexed.
+An XQuery can return a reference into the original tree alongside a new
+branch. Only the new branch is free to move.
+
+```pycon
+>>> from nodetree import XQuery
+>>> shelf = Document('<shelf><book>Emma</book></shelf>')
+>>> book, label = shelf.root[XQuery('let $b := book return ($b, <label>{string($b)}</label>)')]
+>>> book['read'] = 'yes'
+>>> shelf.root.append(label)
+>>> print(shelf)
+<shelf><book read="yes">Emma</book><label>Emma</label></shelf>
+```
+
+Pass `imports={'urn:books': module_text}` to supply an XQuery library by
+namespace URI. Pass `collections={'urn:library': (doc1, doc2)}` to make
+those documents available to `collection('urn:library')`. Both keywords
+also work on XPath. The empty key supplies the default collection.
+Selected nodes stay live in their original documents. XPath deletion
+requires all matches to belong to the indexed tree.
+
+Use `query.serialize(node)` when the query controls the output format.
+This also handles XQuery documents with several top-level elements or
+top-level text, which cannot be represented by a single nodetree document.
 
 A `Schema` reads like the documents it describes, with types where they have
 values. It comes from an XSD or from examples:
@@ -96,6 +122,27 @@ schema. `bytes(grammar)` is an `.exig` file that `Grammar()` reads back.
 >>> tiny.decode(tiny.encode(reading))
 <reading unit="C">21</reading>
 ```
+
+Use an EXI fragment to send several branches together. Encoding leaves the
+originals in place. Decoding returns a tuple of detached nodes, even for
+one element. With options in the header, the decoder reads the fragment
+flag from the stream. For bare streams, configure both ends alike.
+
+```pycon
+>>> parts = Grammar(fragment=True)
+>>> wire = parts.encode((book, label))
+>>> Grammar().decode(wire)
+(<book read="yes">Emma</book>, <label>Emma</label>)
+```
+
+`Grammar(schema, self_contained=('{urn:log}entry',))` starts fresh EXI
+tables for each matching element. Use bit-packed or byte-aligned coding
+with strict mode off. Omit the schema for schema-less EXI.
+
+**Upgrading from exi 0.2.** The 0.3 encoder changed the header encoding
+of `schemaId` and the event codes for some repeated element declarations.
+Read affected streams with the old decoder and re-encode them with the
+new one. Keep the original schema and options for bare streams.
 
 To try this checkout with CPython 3.11 or later, install Rust, a C compiler,
 Python development headers and setuptools. Run the following from the repository

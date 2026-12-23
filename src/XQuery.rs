@@ -1,20 +1,22 @@
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec::Vec;
+use core::cell::RefCell;
 
-use exege::xdm::{DocSet, Item, Node};
-use exege::xquery::{Query, QueryOptions};
+use exege::xquery::Query;
+use exege::ErrorCode;
+use exi::dom::NodeId;
 
-use crate::ffi::{arity, callbacks, type_err, value_err, NodetreeTypeDef, NodetreeVal, Ret};
-use crate::node::{hash_cb, node_val, same_cb, Tree, TreeRef};
+use crate::ffi::{
+    arity, callbacks, type_err, NodetreeMethodDef, NodetreeTypeDef, NodetreeVal, Ret,
+};
+use crate::node::{hash_cb, same_cb, Node, Tree, TreeRef};
 use crate::value::{self, split, Bindings};
 
 static XQUERY_TYPE_DOC: &[u8] = b"\
 XQuery(source, **bindings)\n\
 \n\
-An XQuery, compiled once. It is a key for a Document, as an XPath is, and\n\
+An XQuery is a key for a Document or Element, like an XPath. It\n\
 can also build new elements:\n\
 \n\
     >>> from nodetree import Document, XQuery\n\
@@ -36,201 +38,102 @@ no parent yet:\n\
     >>> menu\n\
     <ul><li>Emma</li><li>Dune</li></ul>\n\
 \n\
-Keywords bind prefixes and variables, as for XPath.\n\0";
+A result can mix both kinds of node with values. On an Element the query\n\
+starts there:\n\
+\n\
+    >>> doc.root[0][XQuery('let $n := <sale/> return (., $n, string(.))')]\n\
+    (<book price=\"9\">Emma</book>, <sale/>, 'Emma')\n\
+\n\
+Keywords bind prefixes and variables, as for XPath. Supply library modules\n\
+by namespace URI in imports. No file or network lookup is needed.\n\
+\n\
+    >>> module = 'module namespace m = \"urn:m\"; declare function m:twice($x) { 2*$x };'\n\
+    >>> q = XQuery('import module namespace m = \"urn:m\"; m:twice($n)',\n\
+    ...            imports={'urn:m': module}, n=3)\n\
+    >>> doc[q], doc[q(n=5)]\n\
+    ((6,), (10,))\n\0";
+
+static SERIALIZE_DOC: &[u8] = b"\
+XQuery.serialize(node)\n\
+\n\
+Run the query on a Document or Element and return a str using its output\n\
+declarations. Indexing the node still gives the Python values.\n\
+\n\
+    >>> from nodetree import Document, Namespace, XQuery\n\
+    >>> output = Namespace('http://www.w3.org/2010/xslt-xquery-serialization')\n\
+    >>> doc = Document('<items><item/><item/></items>')\n\
+    >>> q = XQuery('declare option output:method \"json\"; [count(item)]', output=output)\n\
+    >>> doc.root[q]\n\
+    ([2],)\n\
+    >>> q.serialize(doc.root)\n\
+    '[2]'\n\0";
 
 /// What an `XQuery` object points to.
 pub struct XQuery {
     source: Rc<str>,
-    query: Query,
-    constructs: bool,
+    query: exege::Result<Query>,
     names: Bindings,
-}
-
-/// The query with its keywords declared.
-///
-/// `exege` 0.2 takes neither prefixes nor undeclared variables from its
-/// caller, so they are written in front of the source, after a version
-/// declaration (XQuery 3.1 §4.1).
-fn with_prolog(source: &str, names: &Bindings) -> String {
-    let start = source.trim_start();
-    let at = match start.starts_with("xquery version") {
-        true => source.find(';').map_or(0, |i| i + 1),
-        false => 0,
-    };
-    let (version, rest) = source.split_at(at);
-    let mut out = String::from(version);
-    for (prefix, uri) in &names.namespaces {
-        // `exege` 0.2 does not read `&amp;` here, so `&` is written as it is.
-        let uri = uri.replace('"', "\"\"");
-        out += &match prefix.as_str() {
-            "xmlns" => format!("declare default element namespace \"{uri}\"; "),
-            p => format!("declare namespace {p} = \"{uri}\"; "),
-        };
-    }
-    for (name, _) in &names.vars {
-        let name = name.as_name();
-        let name = name.local_name();
-        if !declares(rest, name) {
-            out += &format!("declare variable ${name} external; ");
-        }
-    }
-    out + rest
-}
-
-/// Whether the source declares the variable itself.
-fn declares(source: &str, name: &str) -> bool {
-    source.split("declare variable").skip(1).any(|d| {
-        let d = d.trim_start().strip_prefix('$').unwrap_or("");
-        d.strip_prefix(name).is_some_and(|after| {
-            !after.starts_with(|c: char| c.is_alphanumeric() || "_-.:".contains(c))
-        })
-    })
-}
-
-/// Whether the query returns nodes it builds.
-///
-/// `exege` 0.2 gives a node a query builds the same `DocId` as the source
-/// document's, so the two cannot be told apart by looking at one. A built
-/// node kept in a variable, or returned from a function, is then read from
-/// the source document: a query gets some other node without an error.
-///
-/// Until that is fixed, the compiled query is checked for those forms, and
-/// they are refused. The query's structure is only published through `Debug`.
-///
-/// | Built node | |
-/// |---|---|
-/// | an element returned, or inside one that is | taken |
-/// | in `let`, `for`, `declare variable`, a function, an attribute value | refused |
-/// | a comment, processing instruction, text or attribute on its own | refused |
-/// | returned beside selected nodes | refused |
-fn constructs(text: &str) -> Ret<bool> {
-    let mut chars = text.char_indices().peekable();
-    // The word before each open bracket.
-    let mut open: Vec<&str> = Vec::new();
-    let mut word = "";
-    let (mut built, mut selected) = (false, false);
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' | '\'' => {
-                while let Some((_, q)) = chars.next() {
-                    match q {
-                        '\\' => drop(chars.next()),
-                        q if q == c => break,
-                        _ => {}
-                    }
-                }
-                word = "";
-            }
-            '(' | '[' | '{' => {
-                let inside = |w: &str| open.contains(&w);
-                let element = matches!(word, "DirectElement" | "ComputedElement");
-                let other = word.starts_with("Computed") && !element;
-                if inside("XPath") {
-                } else if element || other {
-                    let kept = ["vars", "functions", "clauses", "attrs"]
-                        .iter()
-                        .any(|w| inside(w));
-                    let nested = inside("DirectElement") || inside("ComputedElement");
-                    if kept || (other && !nested) {
-                        return Err(value_err(
-                            "XQuery: a node can be built in the result or inside an element \
-                             there, but not in a variable, function or attribute, or as a \
-                             comment, text or attribute on its own",
-                        ));
-                    }
-                    built = true;
-                } else if word == "XPath" {
-                    let in_result = !["vars", "functions", "clauses"].iter().any(|w| inside(w));
-                    let nested = inside("DirectElement") || inside("ComputedElement");
-                    selected |= in_result && !nested;
-                }
-                open.push(word);
-                word = "";
-            }
-            ')' | ']' | '}' => {
-                open.pop();
-                word = "";
-            }
-            c if c.is_alphanumeric() || c == '_' => {
-                let mut end = i + c.len_utf8();
-                while let Some(&(j, n)) = chars.peek() {
-                    if !(n.is_alphanumeric() || n == '_') {
-                        break;
-                    }
-                    end = j + n.len_utf8();
-                    chars.next();
-                }
-                word = &text[i..end];
-            }
-            // `field: [` and `Name {` keep the word.
-            ':' | ' ' => {}
-            _ => word = "",
-        }
-    }
-    if built && selected {
-        return Err(value_err(
-            "XQuery: a result cannot mix built nodes with other values",
-        ));
-    }
-    Ok(built)
 }
 
 impl XQuery {
     fn compile(source: Rc<str>, names: Bindings) -> Ret<NodetreeVal> {
-        let query = Query::compile(&with_prolog(&source, &names))?;
-        let debug = format!("{query:?}");
-        // The prefixes in scope come first there. `exege` 0.2 does not add
-        // those an element constructor declares.
-        let (scope, _) = debug
-            .split_once("], default_element_ns")
-            .unwrap_or((&debug, ""));
-        for p in value::prefixes(&debug) {
-            if !scope.contains(&format!("(\"{p}\", \"")) {
-                return Err(value::unbound(&p));
+        let resolver = names
+            .modules
+            .as_deref()
+            .map(|m| m as &dyn exege::xquery::ModuleResolver);
+        let query = Query::compile_with(&source, &names.statics(), resolver);
+        // A caller may supply an undeclared variable later, as in cheap(limit=6).
+        if let Err(e) = &query {
+            if e.code() != ErrorCode::Xpst0008 {
+                return Err(e.clone().into());
             }
         }
-        let x = Box::new(XQuery {
-            constructs: constructs(&debug)?,
+        Ok(Self {
             source,
             query,
             names,
-        });
-        Ok(NodetreeVal::obj(Box::into_raw(x).cast(), &TYPE_DEF))
+        }
+        .val())
+    }
+
+    fn val(self) -> NodetreeVal {
+        NodetreeVal::obj(Box::into_raw(Box::new(self)).cast(), &TYPE_DEF)
+    }
+
+    fn run(&self, tree: &TreeRef, at: NodeId, serialize: bool) -> Ret {
+        let query = self.query.as_ref().map_err(Clone::clone)?;
+        self.names.with_context(tree, at, |ctx, inputs| {
+            let seq = query.evaluate_in(ctx)?;
+            if serialize {
+                return Ok(NodetreeVal::string(query.serialize(&seq, ctx)?));
+            }
+            value::items(inputs, ctx.docs(), &seq).map(NodetreeVal::tuple)
+        })
     }
 }
 
-/// `doc[xquery]`, or `None` when the key is something else.
-pub(crate) fn select(tree: &TreeRef, key: &NodetreeVal) -> Ret<Option<NodetreeVal>> {
-    // SAFETY: `TYPE_DEF` keeps an `XQuery` behind its handles.
-    let Some(x) = (unsafe { key.as_obj::<XQuery>(&TYPE_DEF) }) else {
-        return Ok(None);
-    };
-    let t = tree.borrow();
-    let mut options = QueryOptions::new();
-    for (name, val) in &x.names.vars {
-        options = options.with_var(name.clone(), val.clone());
+/// The query's context item is the object being indexed.
+pub(crate) fn select(tree: &TreeRef, at: NodeId, key: &NodetreeVal) -> Ret<Option<NodetreeVal>> {
+    // SAFETY: TYPE_DEF keeps an XQuery behind its handles.
+    unsafe { key.as_obj::<XQuery>(&TYPE_DEF) }
+        .map(|x| x.run(tree, at, false))
+        .transpose()
+}
+
+unsafe fn serialize(x: &XQuery, args: &[NodetreeVal]) -> Ret {
+    arity(args, 1, 1, "serialize() takes 1 argument")?;
+    let arg = &args[0];
+    if let Some(doc) = arg.as_obj::<RefCell<Tree>>(&crate::Document::TYPE_DEF) {
+        return x.run(
+            &crate::Document::tree(doc),
+            doc.borrow().doc().document_node(),
+            true,
+        );
     }
-    let seq = x.query.evaluate_with(t.doc(), &options)?;
-    if !x.constructs {
-        let docs = DocSet::from_doc(t.doc());
-        return value::items(tree, &docs, &seq).map(|v| Some(NodetreeVal::tuple(v)));
+    if let Some(elem) = arg.as_obj::<Node>(&crate::Element::TYPE_DEF) {
+        return x.run(&elem.tree(), elem.id(), true);
     }
-    // The ids are those of the output document, which only the second
-    // evaluation returns. Queries have no side effects, so both are equal.
-    let mut built = x.query.evaluate_to_doc(t.doc(), &options)?;
-    let ids: Vec<_> = seq
-        .iter()
-        .map(|item| match item {
-            Item::Node(Node::Dom { id, .. }) if built.contains(*id) => Ok(*id),
-            _ => Err(value_err("XQuery: the result is not a built node")),
-        })
-        .collect::<Ret<_>>()?;
-    for &id in &ids {
-        built.unlink(id);
-    }
-    let built = Tree::from_doc(built);
-    let vals = ids.into_iter().map(|id| node_val(&built, id)).collect();
-    Ok(Some(NodetreeVal::tuple(vals)))
+    Err(type_err("serialize() expects a Document or Element"))
 }
 
 unsafe fn new(args: &[NodetreeVal]) -> Ret {
@@ -249,6 +152,14 @@ unsafe fn call(x: &XQuery, args: &[NodetreeVal]) -> Ret {
     arity(args, 0, 0, "bind names with keywords, as in xquery(id=7)")?;
     let mut names = x.names.clone();
     names.bind(kwargs)?;
+    if names.same_scope(&x.names) {
+        return Ok(XQuery {
+            source: Rc::clone(&x.source),
+            query: x.query.clone(),
+            names,
+        }
+        .val());
+    }
     XQuery::compile(Rc::clone(&x.source), names)
 }
 
@@ -268,15 +179,22 @@ callbacks! { XQuery;
     new new_cb = new;
     free free_cb = free;
     method call_cb = call;
+    method serialize_cb = serialize;
     get str_cb = to_str;
     get repr_cb = repr;
 }
+
+static METHODS: &[NodetreeMethodDef] = &[
+    NodetreeMethodDef::new(b"serialize\0", SERIALIZE_DOC, serialize_cb),
+    NodetreeMethodDef::SENTINEL,
+];
 
 /// Type descriptor for `nodetree.XQuery`.
 pub static TYPE_DEF: NodetreeTypeDef = NodetreeTypeDef {
     new_fn: Some(new_cb),
     free_fn: Some(free_cb),
     call_fn: Some(call_cb),
+    methods: METHODS.as_ptr(),
     str_fn: Some(str_cb),
     repr_fn: Some(repr_cb),
     var_kwargs: true,

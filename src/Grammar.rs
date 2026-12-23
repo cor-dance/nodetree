@@ -7,18 +7,19 @@ use alloc::vec::Vec;
 use exi::dom::{Document, DocumentBuilder};
 use exi::grammar::{GrammarSet, Grammars};
 use exi::{
-    Coding, ErrorKind, Event, EventSink, Header, Options, Preserve, Reader, ReaderConfig, SchemaId,
-    Step, Value, Writer, WriterConfig,
+    Coding, ErrorKind, Event, EventSink, Header, Options, OwnedName, Preserve, Reader,
+    ReaderConfig, SchemaId, Step, Value, Writer, WriterConfig,
 };
 
 use crate::ffi::{
     arity, callbacks, type_err, value_err, NodetreeKwName, NodetreeMethodDef, NodetreePropDef,
     NodetreeTypeDef, NodetreeVal, NodetreeValTag, Ret,
 };
-use crate::node::{hash_cb, same_cb, strings, with_document};
+use crate::node::{hash_cb, node_arg, node_val, parse_name, same_cb, strings, with_document, Tree};
 
 static GRAMMAR_TYPE_DOC: &[u8] = b"\
-Grammar(schema=None, coding='bit-packed', strict=False, preserve=None, bare=False)\n\
+Grammar(schema=None, coding='bit-packed', strict=False, preserve=None, bare=False,\n\
+        fragment=False, self_contained=())\n\
 \n\
 How documents are written as EXI, the binary form of XML. A Grammar is to\n\
 EXI what a Schema is to XML.\n\
@@ -52,12 +53,29 @@ preserve   any of 'comments', 'pis', 'prefixes', 'dtd' and 'lexical' (the\n\
            spelling of typed values). By default all but 'lexical', and\n\
            nothing when strict.\n\
 bare       leave the options out of the stream. The reader then needs a\n\
-           Grammar made the same way, and a wrong one goes unnoticed.\n\0";
+           Grammar made the same way, and a wrong one goes unnoticed.\n\
+\n\
+A fragment can hold any number of elements. Decoding returns a tuple of\n\
+detached nodes in order:\n\
+\n\
+    >>> parts = Grammar(fragment=True)\n\
+    >>> parts.decode(parts.encode((doc.root, doc.root)))\n\
+    (<reading unit=\"C\">21</reading>, <reading unit=\"C\">21</reading>)\n\
+    >>> parts.decode(parts.encode(()))\n\
+    ()\n\
+\n\
+self_contained names the elements to encode with fresh tables. Use expanded\n\
+names, bit-packed or byte-aligned coding and a non-strict grammar.\n\
+\n\
+    >>> g = Grammar(schema, self_contained=('reading',))\n\
+    >>> g.decode(g.encode(doc))\n\
+    <reading unit=\"C\">21</reading>\n\0";
 
 static ENCODE_DOC: &[u8] = b"\
 Grammar.encode(doc)\n\
 \n\
 Return a Document, or an Element as a document of its own, as EXI bytes.\n\
+With fragment=True, a tuple or list of nodes is also accepted.\n\
 \n\
     >>> from nodetree import Document, Grammar\n\
     >>> doc = Document('<log>' + '<e level=\"info\">started</e>' * 100 + '</log>')\n\
@@ -68,7 +86,8 @@ Return a Document, or an Element as a document of its own, as EXI bytes.\n\
 static DECODE_DOC: &[u8] = b"\
 Grammar.decode(data)\n\
 \n\
-Read EXI bytes into a new Document. The options written in the stream are\n\
+Read EXI bytes into a new Document, or a tuple of detached nodes for a\n\
+fragment. The options written in the stream are\n\
 used, whatever coding this Grammar writes.\n\
 \n\
     >>> from nodetree import Document, Grammar\n\
@@ -130,6 +149,7 @@ const FIDELITY: [(&str, Preserve); 5] = [
 pub(crate) struct Tidy<'w, 'g> {
     writer: &'w mut Writer<'g, Vec<u8>>,
     text: Option<String>,
+    self_contained: &'w [OwnedName],
     /// Leave all white space out, wherever it is.
     pub no_space: bool,
 }
@@ -144,6 +164,7 @@ impl<'w, 'g> Tidy<'w, 'g> {
         Self {
             writer,
             text: None,
+            self_contained: &[],
             no_space: false,
         }
     }
@@ -161,7 +182,14 @@ impl EventSink for Tidy<'_, '_> {
                 self.writer.event(&Event::Characters(Value::Str(&text)))?;
             }
         }
-        self.writer.event(ev)
+        self.writer.event(ev)?;
+        // The SC event goes immediately after SE, before even the namespaces.
+        if let Event::StartElement(name) = ev {
+            if self.self_contained.iter().any(|n| n.as_name() == *name) {
+                self.writer.event(&Event::SelfContained)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -173,6 +201,7 @@ pub struct Grammar {
     options: Options,
     header: Header,
     digest: Option<String>,
+    self_contained: Vec<OwnedName>,
 }
 
 impl Grammar {
@@ -198,6 +227,7 @@ impl Grammar {
                 false => Header::WithOptions { cookie: false },
             },
             digest,
+            self_contained: Vec::new(),
         })
     }
 
@@ -218,19 +248,29 @@ impl Grammar {
         &*(&*self.grammars as *const Grammars<'static>)
     }
 
-    fn encode(&self, doc: &Document<'static>) -> Ret<Vec<u8>> {
+    fn write(&self, send: impl FnOnce(&mut Tidy<'_, '_>) -> Ret<()>) -> Ret<Vec<u8>> {
         // SAFETY: the writer is dropped here.
         let g = unsafe { self.attached() };
         let config = WriterConfig::new(self.options.clone(), g).header(self.header);
         let mut w = Writer::new(Vec::new(), config)?;
-        match self.digest {
-            Some(_) => doc.write(&mut Tidy::new(&mut w))?,
-            None => doc.write(&mut w)?,
-        }
+        let mut sink = Tidy::new(&mut w);
+        sink.self_contained = &self.self_contained;
+        send(&mut sink)?;
         Ok(w.into_sink())
     }
 
-    fn decode(&self, mut data: &[u8]) -> Ret<Document<'static>> {
+    fn encode(&self, doc: &Document<'static>) -> Ret<Vec<u8>> {
+        self.write(|sink| {
+            if self.digest.is_none() && self.self_contained.is_empty() {
+                doc.write(sink.writer)?;
+            } else {
+                doc.write(sink)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn decode(&self, mut data: &[u8]) -> Ret<(Document<'static>, bool)> {
         // SAFETY: the reader is dropped here.
         let g = unsafe { self.attached() };
         let mut config = ReaderConfig::new(g);
@@ -239,7 +279,7 @@ impl Grammar {
         }
         let mut r: Reader<'static> = Reader::new(config)?;
         let mut builder = DocumentBuilder::new(strings()?);
-        let mut checked = false;
+        let mut fragment = None;
         loop {
             let n = r.feed(data);
             data = &data[n..];
@@ -257,10 +297,10 @@ impl Grammar {
                     Ok(_) => None,
                     Err(e) => Some(e),
                 };
-                if !checked {
+                if fragment.is_none() {
                     if let Some(options) = r.options() {
                         self.check_id(options.schema_id())?;
-                        checked = true;
+                        fragment = Some(options.fragment());
                     }
                 }
                 if let Some(e) = failed {
@@ -270,7 +310,7 @@ impl Grammar {
                     return Err(e.into());
                 }
                 if end {
-                    return Ok(builder.finish()?);
+                    return Ok((builder.finish()?, fragment.unwrap_or(false)));
                 }
                 if more {
                     break;
@@ -298,7 +338,11 @@ pub(crate) fn encode_plain(doc: &Document<'static>) -> Ret<Vec<u8>> {
 }
 
 pub(crate) fn decode_plain(data: &[u8]) -> Ret<Document<'static>> {
-    Grammar::plain()?.decode(data)
+    let (doc, fragment) = Grammar::plain()?.decode(data)?;
+    if fragment {
+        return Err(value_err("use Grammar.decode() for an EXI fragment"));
+    }
+    Ok(doc)
 }
 
 /// Finds a name in one of the tables above.
@@ -370,12 +414,28 @@ unsafe fn new(args: &[NodetreeVal]) -> Ret {
         }
     };
     let bare = flag(arg(4), "bare must be True or False")?;
+    let fragment = flag(arg(5), "fragment must be True or False")?;
+    let mut self_contained = Vec::new();
+    if let Some(names) = arg(6) {
+        let names = names
+            .as_items()
+            .ok_or_else(|| type_err("self_contained must be a tuple of names"))?;
+        for name in names {
+            let name = name
+                .as_utf8()
+                .ok_or_else(|| type_err("expected an element name"))?;
+            self_contained.push(parse_name(name)?.to_owned());
+        }
+    }
     let options = Options::builder()
+        .fragment(fragment)
+        .self_contained(!self_contained.is_empty())
         .coding(coding)
         .strict(strict)
         .preserve(preserve)
         .build()?;
-    let g = Box::new(Grammar::new(set, options, bare)?);
+    let mut g = Box::new(Grammar::new(set, options, bare)?);
+    g.self_contained = self_contained;
     Ok(NodetreeVal::obj(Box::into_raw(g).cast(), &TYPE_DEF))
 }
 
@@ -401,6 +461,22 @@ fn coding_name(g: &Grammar) -> &'static str {
 
 unsafe fn encode(g: &Grammar, args: &[NodetreeVal]) -> Ret {
     arity(args, 1, 1, "encode() takes 1 argument")?;
+    if g.options.fragment() && matches!(args[0].tag, NodetreeValTag::Tuple | NodetreeValTag::List) {
+        let parts = args[0].as_items().unwrap_or_default();
+        return g
+            .write(|sink| {
+                sink.event(&Event::StartDocument)?;
+                for part in parts {
+                    let node = node_arg(part).ok_or_else(|| {
+                        type_err("expected an element, comment or processing instruction")
+                    })?;
+                    node.tree().borrow().doc().write_subtree(node.id(), sink)?;
+                }
+                sink.event(&Event::EndDocument)?;
+                Ok(())
+            })
+            .map(NodetreeVal::bytes);
+    }
     with_document(&args[0], |doc| g.encode(doc)).map(NodetreeVal::bytes)
 }
 
@@ -410,7 +486,18 @@ unsafe fn decode(g: &Grammar, args: &[NodetreeVal]) -> Ret {
         return Err(type_err("decode() expects bytes"));
     }
     let data = args[0].as_bytes().unwrap_or(&[]);
-    g.decode(data).map(crate::Document::wrap)
+    let (mut doc, fragment) = g.decode(data)?;
+    if !fragment {
+        return Ok(crate::Document::wrap(doc));
+    }
+    let ids: Vec<_> = doc.children(doc.document_node()).collect();
+    for &id in &ids {
+        doc.unlink(id);
+    }
+    let tree = Tree::from_doc(doc);
+    Ok(NodetreeVal::tuple(
+        ids.into_iter().map(|id| node_val(&tree, id)).collect(),
+    ))
 }
 
 fn to_bytes(g: &Grammar, args: &[NodetreeVal]) -> Ret {
@@ -466,6 +553,8 @@ static KEYWORDS: &[NodetreeKwName] = &[
     NodetreeKwName::from_bytes(b"strict\0"),
     NodetreeKwName::from_bytes(b"preserve\0"),
     NodetreeKwName::from_bytes(b"bare\0"),
+    NodetreeKwName::from_bytes(b"fragment\0"),
+    NodetreeKwName::from_bytes(b"self_contained\0"),
     NodetreeKwName::NULL,
 ];
 

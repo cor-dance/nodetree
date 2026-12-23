@@ -17,5 +17,5 @@ std = ["exi/std", "exi/compression", "exege?/std"]
 query = ["dep:exege"]
 
 [dependencies]
-exi = { version = "0.2.0", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
-exege = { version = "0.2.0", default-features = false, features = ["xml", "xslt", "xquery"], optional = true }
+exi = { version = "0.3.0", default-features = false, features = ["dom", "xml", "xsd", "exig", "bit-packed"] }
+exege = { version = "0.3.0", default-features = false, features = ["xml", "xslt", "xquery"], optional = true }

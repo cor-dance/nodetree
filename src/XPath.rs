@@ -1,12 +1,11 @@
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use exege::xdm::{DocId, DocSet, Item, Node, Sequence, TreeView};
-use exege::xpath::{parse, DynamicContext, Expr, StaticContext};
-use exi::dom::{Document, NodeId, NodeKind};
+use exege::xpath::{parse, Expr};
+use exi::dom::{NodeId, NodeKind};
 
 use crate::ffi::{arity, callbacks, type_err, NodetreeTypeDef, NodetreeVal, Ret};
 use crate::node::{detach, hash_cb, same_cb, TreeRef};
@@ -42,8 +41,7 @@ Test with 'in', and delete every match with 'del':\n\
     <shop><book id=\"2\">Dune</book></shop>\n\
 \n\
 Keywords bind the names in the expression. A Namespace binds a prefix, and\n\
-xmlns the names without one. Anything else is a variable, so there is no\n\
-need to paste values into the source:\n\
+xmlns the names without one. Bind variables separately from the source:\n\
 \n\
     >>> by_id = XPath('//b:book[@id = $id]/b:title/text()', b=Namespace('urn:books'))\n\
     >>> doc = Document('<shop xmlns=\"urn:books\"><book id=\"7\"><title>Emma</title></book></shop>')\n\
@@ -56,13 +54,20 @@ Calling an XPath gives a new one with more names bound. On an Element, the\n\
 expression starts there:\n\
 \n\
     >>> doc.root[0][XPath('string(@id)')]\n\
-    ('7',)\n\0";
+    ('7',)\n\
+\n\
+collections maps URIs to sequences of live Documents. The empty key gives\n\
+the default collection. imports supplies XQuery modules by namespace URI.\n\
+\n\
+    >>> a, b = Document('<a/>'), Document('<b/>')\n\
+    >>> roots = XPath('collection()/*', collections={'': (a, b)})\n\
+    >>> a[roots] == (a.root, b.root)\n\
+    True\n\0";
 
 /// What an `XPath` object points to.
 pub struct XPath {
     source: Rc<str>,
     expr: Rc<Expr>,
-    prefixes: Rc<[String]>,
     names: Bindings,
 }
 
@@ -75,30 +80,14 @@ impl XPath {
     /// Evaluates with the node `at` as the context item.
     fn run<R>(
         &self,
-        doc: &Document<'static>,
+        tree: &TreeRef,
         at: NodeId,
-        f: impl FnOnce(&DocSet<'_, 'static>, &Sequence) -> Ret<R>,
+        f: impl FnOnce(&[TreeRef], &DocSet<'_, 'static>, &Sequence) -> Ret<R>,
     ) -> Ret<R> {
-        let mut statics = StaticContext::new();
-        for (prefix, uri) in &self.names.namespaces {
-            match prefix.as_str() {
-                "xmlns" => statics.set_default_element_namespace(uri),
-                p => statics.bind_namespace(p, uri),
-            }
-        }
-        for p in self.prefixes.iter() {
-            if statics.namespace_uri(p).is_none() {
-                return Err(value::unbound(p));
-            }
-        }
-        let mut ctx = DynamicContext::from_doc(doc)
-            .with_static(statics)
-            .with_context_item(Item::Node(Node::dom(DocId(0), at)));
-        for (name, val) in &self.names.vars {
-            ctx.bind_var(name.clone(), val.clone());
-        }
-        let seq = self.expr.evaluate(&ctx)?;
-        f(ctx.docs(), &seq)
+        self.names.with_context(tree, at, |ctx, inputs| {
+            let seq = self.expr.evaluate(ctx)?;
+            f(inputs, ctx.docs(), &seq)
+        })
     }
 }
 
@@ -107,9 +96,10 @@ pub(crate) fn select(tree: &TreeRef, at: NodeId, key: &NodetreeVal) -> Ret<Optio
     let Some(x) = XPath::from_val(key) else {
         return Ok(None);
     };
-    let t = tree.borrow();
-    x.run(t.doc(), at, |docs, seq| value::items(tree, docs, seq))
-        .map(|v| Some(NodetreeVal::tuple(v)))
+    x.run(tree, at, |inputs, docs, seq| {
+        value::items(inputs, docs, seq)
+    })
+    .map(|v| Some(NodetreeVal::tuple(v)))
 }
 
 /// `xpath in node`: the effective boolean value.
@@ -117,8 +107,7 @@ pub(crate) fn test(tree: &TreeRef, at: NodeId, key: &NodetreeVal) -> Ret<Option<
     let Some(x) = XPath::from_val(key) else {
         return Ok(None);
     };
-    let t = tree.borrow();
-    x.run(t.doc(), at, |_, seq| Ok(seq.effective_boolean_value()?))
+    x.run(tree, at, |_, _, seq| Ok(seq.effective_boolean_value()?))
         .map(Some)
 }
 
@@ -137,7 +126,7 @@ pub(crate) fn delete(
     }
     let mut found: Vec<NodeId> = {
         let t = tree.borrow();
-        x.run(t.doc(), at, |_, seq| {
+        x.run(tree, at, |_, _, seq| {
             seq.iter()
                 .map(|item| match item {
                     Item::Node(Node::Dom { doc, id })
@@ -153,9 +142,9 @@ pub(crate) fn delete(
     {
         // A match inside another goes with it, and stays inside it.
         let t = tree.borrow();
-        let all = found.clone();
-        let mut set = all;
-        set.sort_unstable();
+        found.sort_unstable();
+        found.dedup();
+        let set = found.clone();
         found.retain(|&id| {
             let mut up = t.doc().parent(id);
             while let Some(p) = up {
@@ -204,7 +193,6 @@ unsafe fn new(args: &[NodetreeVal]) -> Ret {
     let expr = parse(source)?;
     Ok(val(XPath {
         source: source.into(),
-        prefixes: value::prefixes(&format!("{expr:?}")).into(),
         expr: Rc::new(expr),
         names,
     }))
@@ -218,7 +206,6 @@ unsafe fn call(x: &XPath, args: &[NodetreeVal]) -> Ret {
     Ok(val(XPath {
         source: Rc::clone(&x.source),
         expr: Rc::clone(&x.expr),
-        prefixes: Rc::clone(&x.prefixes),
         names,
     }))
 }

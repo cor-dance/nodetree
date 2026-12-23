@@ -395,3 +395,66 @@ def test_all_types_are_exported():
         assert getattr(nodetree, name).__module__ == "nodetree"
     with pytest.raises(TypeError):
         nodetree.Declaration()
+
+
+@pytest.mark.parametrize("bare", [False, True])
+@pytest.mark.parametrize("coding", CODINGS)
+def test_schema_fragments(bare, coding):
+    schema = Schema(f"""<xs:schema {XS}>
+        <xs:element name="e" type="xs:int"/>
+        <xs:element name="holder"><xs:complexType><xs:sequence>
+          <xs:element name="e" type="xs:string"/>
+        </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>""")
+    g = Grammar(schema, fragment=True, coding=coding, strict=True, bare=bare)
+    doc = Document("<holder><e>word</e><e>5</e></holder>")
+    wire = g.encode(tuple(doc.root))
+    result = g.decode(wire)
+    assert tuple(map(str, result)) == ("<e>word</e>", "<e>5</e>")
+    assert g.decode(g.encode(())) == ()
+    target = Element("target")
+    target.append(result[0])
+    assert str(target) == "<target><e>word</e></target>"
+    assert len(doc.root) == 2
+    if not bare:
+        assert len(Grammar(schema).decode(wire)) == 2
+
+
+def test_fragment_header_and_bad_input():
+    doc = Document('<a xmlns:p="urn:p"><p:b/></a>')
+    g = Grammar(fragment=True)
+    wire = g.encode([doc.root[0]])
+    assert Grammar().decode(wire)[0].name == "{urn:p}b"
+    with pytest.raises(ValueError, match="fragment"):
+        Document(wire)
+    with pytest.raises(TypeError):
+        g.encode(("text",))
+    with pytest.raises(TypeError):
+        Grammar().encode((doc.root,))
+
+
+@pytest.mark.parametrize("coding", ["bit-packed", "byte-aligned"])
+def test_self_contained(coding):
+    xml = '<log xmlns:p="urn:p"><p:e k="1">abc</p:e><p:e k="2">abc</p:e></log>'
+    doc = Document(xml)
+    for schema in (None, learned(xml)):
+        g = Grammar(schema, coding=coding, self_contained=("{urn:p}e",))
+        wire = g.encode(doc)
+        assert str(Grammar(schema).decode(wire)) == xml
+        other = Grammar(schema, coding=coding, self_contained=("e",))
+        assert wire != other.encode(doc)
+    with pytest.raises(ValueError):
+        Grammar(learned(xml), strict=True, self_contained=("log",))
+    with pytest.raises(ValueError):
+        Grammar(coding="compression", self_contained=("log",))
+    with pytest.raises(TypeError):
+        Grammar(self_contained=True)
+
+
+def test_fragment_preserves_miscellaneous_nodes():
+    doc = Document("<!--first--><a/><?last done?>")
+    parts = Grammar(fragment=True)
+    result = parts.decode(parts.encode(tuple(doc)))
+    assert tuple(map(str, result)) == tuple(map(str, doc))
+    assert result[1] != doc.root
+    assert str(parts.decode(bytes(doc))) == str(doc)

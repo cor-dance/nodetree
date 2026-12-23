@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
-use exege::xdm::{Item, Node};
+use exege::xdm::{DocId, DocSet, Node};
 use exege::xslt::{CompileOptions, MemoryResolver, Stylesheet, TransformOptions};
 use exi::dom::Document;
 
@@ -37,7 +37,15 @@ Keywords set the stylesheet's parameters:\n\
     'fancy'\n\
 \n\
 The source is not changed. An Element is transformed as a document of its\n\
-own. A stylesheet with <xsl:output method=\"text\"/> returns a str.\n\
+own. Text, JSON and adaptive output return a serialized str.\n\
+\n\
+    >>> counts = XSLT('''\n\
+    ...     <xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n\
+    ...       <xsl:output method=\"json\"/>\n\
+    ...       <xsl:template match=\"/\"><xsl:sequence select=\"[count(shop/book)]\"/></xsl:template>\n\
+    ...     </xsl:stylesheet>''')\n\
+    >>> counts(shop)\n\
+    '[2]'\n\
 \n\
 imports holds the stylesheets that xsl:import and xsl:include name, as\n\
 {'common.xsl': source}. Nothing is read from disk or the network.\n\0";
@@ -76,7 +84,11 @@ unsafe fn call(x: &Xslt, args: &[NodetreeVal]) -> Ret {
     let (args, kwargs) = split(args);
     arity(args, 1, 1, "call a stylesheet with one Document or Element")?;
     let mut params = Bindings::default();
-    params.bind(kwargs)?;
+    if let Some(pairs) = kwargs.and_then(|k| k.as_pairs()) {
+        for (name, val) in pairs {
+            params.bind_one(name, val)?;
+        }
+    }
     if let Some((name, _)) = params.namespaces.first() {
         return Err(type_err(format!(
             "stylesheet parameter '{name}' cannot be a Namespace"
@@ -87,34 +99,31 @@ unsafe fn call(x: &Xslt, args: &[NodetreeVal]) -> Ret {
         options = options.with_param(name, val);
     }
     with_document(&args[0], |doc| {
-        // Text output need not have a root, so it is read as a fragment.
-        if x.sheet.output_properties().method() == "text" {
-            let out = x.sheet.transform_fragment(doc, &options, None)?;
-            only_one(&out.secondary)?;
-            let ctx = &out.primary;
-            let text = match ctx.context_item() {
-                Some(Item::Node(node @ Node::Dom { doc, .. })) => ctx
-                    .docs()
-                    .get(*doc)
-                    .and_then(|view| view.node_string_value(node)),
-                _ => None,
-            };
-            return Ok(NodetreeVal::string(text.unwrap_or_default()));
+        if matches!(
+            x.sheet.output_properties().method(),
+            "text" | "json" | "adaptive"
+        ) {
+            let docs = DocSet::from_doc(doc);
+            let source = Node::dom(DocId(0), doc.document_node());
+            let out = x
+                .sheet
+                .execute_as(&docs, Some(&source), &options, Some(false))?;
+            if let Some(extra) = out.get(1) {
+                return Err(secondary(extra.uri.as_deref().unwrap_or_default()));
+            }
+            return Ok(NodetreeVal::string(out[0].serialize(&docs)?));
         }
         let out = x.sheet.transform_full(doc, &options)?;
-        only_one(&out.secondary)?;
+        if let Some((uri, _)) = out.secondary.first() {
+            return Err(secondary(uri));
+        }
         Ok(crate::Document::wrap(out.primary))
     })
 }
 
 /// `xsl:result-document` has no place in a function with one result.
-fn only_one(secondary: &[(alloc::boxed::Box<str>, Document<'static>)]) -> Ret<()> {
-    match secondary.first() {
-        None => Ok(()),
-        Some((uri, _)) => Err(value_err(format!(
-            "the stylesheet writes a second document, '{uri}'"
-        ))),
-    }
+fn secondary(uri: &str) -> crate::ffi::Fail {
+    value_err(format!("the stylesheet writes a second document, '{uri}'"))
 }
 
 fn repr(x: &Xslt) -> Ret {

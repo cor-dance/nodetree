@@ -258,7 +258,13 @@ unsafe fn getitem(n: &Node, k: &NodetreeVal) -> Ret {
     if let Some(found) = crate::XPath::select(&n.tree(), n.id(), k)? {
         return Ok(found);
     }
-    Err(type_err("Element indices must be int, str or XPath"))
+    #[cfg(feature = "query")]
+    if let Some(found) = crate::XQuery::select(&n.tree(), n.id(), k)? {
+        return Ok(found);
+    }
+    Err(type_err(
+        "Element indices must be int, str, XPath or XQuery",
+    ))
 }
 
 unsafe fn setitem(n: &Node, k: &NodetreeVal, val: Option<&NodetreeVal>) -> Ret<()> {

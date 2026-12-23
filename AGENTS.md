@@ -147,9 +147,13 @@ Rust modules named after Python types keep their capitalization with
   then have the same ids everywhere, as moves and `exege` need.
 - A `Schema` stores XSD documents as trees and nothing else. A `Declaration` is a
   node in one. Edits change the XSD, which is compiled when next used.
-- `exege` 0.2 gives wrong or empty answers in a few cases without an error.
-  `src/XQuery.rs` and `src/value.rs` detect and refuse them, from the `Debug`
-  form of a compiled query. Remove those checks when `exege` is fixed.
+- `exege` 0.3 resolves prefixes and variables in its static context.
+  Evaluate XQuery once with `evaluate_in`. Its `DocSet` distinguishes
+  live input documents from constructed trees. Preserve node identity
+  across the whole result, including nested maps and arrays.
+- `Grammar.decode()` returns a tuple of detached nodes for an EXI fragment.
+  Keep the single-root rule for `Document`. The header selects fragment
+  mode unless the caller supplies the options for a bare stream.
 - Device builds use `GlobalConfig::device()` for the string tables: at most
   64 KiB and 4096 strings per table, for all documents together. Rust allocates
   on the C heap, invisible to MicroPython's garbage collector. The adapter
