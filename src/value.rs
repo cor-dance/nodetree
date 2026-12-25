@@ -93,6 +93,7 @@ impl Values<'_, '_> {
                         self.collect_nodes(member);
                     }
                 }
+                Item::JNode(j) => self.collect_nodes(j.value()),
                 _ => {}
             }
         }
@@ -135,6 +136,7 @@ impl Values<'_, '_> {
                 let keys = m.entries().iter().map(|(k, _)| atomic(k));
                 Ok(NodetreeVal::dict(keys.zip(out.finish()).collect()))
             }
+            Item::JNode(j) => self.nested(j.value()),
             Item::Function(_) => Err(type_err("a function has no Python value")),
         }
     }
