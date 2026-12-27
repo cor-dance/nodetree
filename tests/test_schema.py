@@ -458,3 +458,35 @@ def test_fragment_preserves_miscellaneous_nodes():
     assert tuple(map(str, result)) == tuple(map(str, doc))
     assert result[1] != doc.root
     assert str(parts.decode(bytes(doc))) == str(doc)
+
+
+@pytest.mark.parametrize("coding", ["bit-packed", "byte-aligned"])
+@pytest.mark.parametrize("bare", [False, True])
+def test_json_grammar(coding, bare):
+    g = Grammar("json", coding=coding, bare=bare)
+    assert "json" in repr(g) and "strict" in repr(g)
+    wire = g.encode('{"a": [1, true, null], "a key": "hi"}')
+    doc = g.decode(wire)
+    assert doc.root.name == "{http://www.w3.org/2015/EXI/json}map"
+    assert str(g.decode(g.encode(doc))) == str(doc)
+    if not bare:
+        with pytest.raises(ValueError, match="needs a Grammar with its schema"):
+            Grammar().decode(wire)
+    with pytest.raises(ValueError):
+        g.encode("{bad json")
+    with pytest.raises(ValueError):
+        g.from_json("{bad json")
+    with pytest.raises(TypeError):
+        g.from_json(b"{}")
+    with pytest.raises(ValueError, match="Grammar\\('json'\\)"):
+        Grammar().from_json("{}")
+    with pytest.raises(ValueError, match="Grammar\\('json'\\)"):
+        Grammar().to_json(wire)
+    exact = "[9007199254740993,12345678901234567890,3.14159265358979323846]"
+    assert g.to_json(g.encode(exact)) == exact
+    assert g.to_json(g.from_json(exact)) == exact
+    src = '{"a":[1,true,null],"a key":"hi"}'
+    assert g.to_json(g.from_json(src)) == src
+    assert g.to_json(g.from_json(src).root) == src
+    assert g.digest is not None
+    assert Grammar(bytes(g)).digest == g.digest

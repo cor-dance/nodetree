@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use exi::dom::{Document, DocumentBuilder};
 use exi::grammar::{GrammarSet, Grammars};
+use exi::json::JsonWriter;
 use exi::{
     Coding, ErrorKind, Event, EventSink, Header, Options, OwnedName, Preserve, Reader,
     ReaderConfig, SchemaId, Step, Value, Writer, WriterConfig,
@@ -69,13 +70,25 @@ names, bit-packed or byte-aligned coding and a non-strict grammar.\n\
 \n\
     >>> g = Grammar(schema, self_contained=('reading',))\n\
     >>> g.decode(g.encode(doc))\n\
-    <reading unit=\"C\">21</reading>\n\0";
+    <reading unit=\"C\">21</reading>\n\
+\n\
+'json' uses the W3C EXI for JSON grammar (schemaId='exi4json', strict by\n\
+default). encode() also accepts JSON text directly, from_json() parses\n\
+JSON into a Document, and to_json() writes a Document, Element, or EXI\n\
+bytes as JSON text:\n\
+\n\
+    >>> j = Grammar('json')\n\
+    >>> j.decode(j.encode('{\"a\":1}'))\n\
+    <map xmlns=\"http://www.w3.org/2015/EXI/json\"><a><number>1.0E0</number></a></map>\n\
+    >>> j.to_json(j.from_json('{\"a\":[1,true,null]}'))\n\
+    '{\"a\":[1,true,null]}'\n\0";
 
 static ENCODE_DOC: &[u8] = b"\
 Grammar.encode(doc)\n\
 \n\
 Return a Document, or an Element as a document of its own, as EXI bytes.\n\
-With fragment=True, a tuple or list of nodes is also accepted.\n\
+With fragment=True, a tuple or list of nodes is also accepted. With\n\
+Grammar('json'), a JSON str is also accepted.\n\
 \n\
     >>> from nodetree import Document, Grammar\n\
     >>> doc = Document('<log>' + '<e level=\"info\">started</e>' * 100 + '</log>')\n\
@@ -96,6 +109,28 @@ used, whatever coding this Grammar writes.\n\
     <a>x</a>\n\
 \n\
 A stream written with another schema's grammar raises ValueError.\n\0";
+
+static FROM_JSON_DOC: &[u8] = b"\
+Grammar.from_json(text)\n\
+\n\
+Parse JSON text into a Document using the W3C EXI for JSON mapping.\n\
+Requires Grammar('json').\n\
+\n\
+    >>> from nodetree import Grammar\n\
+    >>> g = Grammar('json')\n\
+    >>> g.from_json('{\"k\":\"v\"}')\n\
+    <map xmlns=\"http://www.w3.org/2015/EXI/json\"><k><string>v</string></k></map>\n\0";
+
+static TO_JSON_DOC: &[u8] = b"\
+Grammar.to_json(value)\n\
+\n\
+Write an EXI4JSON Document, Element, or EXI bytes as JSON text.\n\
+Requires Grammar('json').\n\
+\n\
+    >>> from nodetree import Grammar\n\
+    >>> g = Grammar('json')\n\
+    >>> g.to_json(g.encode('{\"a\":[true,null]}'))\n\
+    '{\"a\":[true,null]}'\n\0";
 
 static BYTES_DOC: &[u8] = b"\
 bytes(grammar)\n\
@@ -201,11 +236,12 @@ pub struct Grammar {
     options: Options,
     header: Header,
     digest: Option<String>,
+    json: bool,
     self_contained: Vec<OwnedName>,
 }
 
 impl Grammar {
-    fn new(set: Rc<GrammarSet>, options: Options, bare: bool) -> Ret<Self> {
+    fn new(set: Rc<GrammarSet>, options: Options, bare: bool, json: bool) -> Ret<Self> {
         // SAFETY: `set` is kept in the same `Grammar`, behind an `Rc` that
         // does not move, and outlives `grammars`.
         let fixed: &'static GrammarSet = unsafe { &*Rc::as_ptr(&set) };
@@ -214,9 +250,13 @@ impl Grammar {
             true => Some(set.digest()?),
             false => None,
         };
-        let id = match &digest {
-            Some(d) => SchemaId::Id(d.as_str().into()),
-            None => SchemaId::Absent,
+        let id = if json {
+            SchemaId::Id(exi::json::SCHEMA_ID.into())
+        } else {
+            match &digest {
+                Some(d) => SchemaId::Id(d.as_str().into()),
+                None => SchemaId::Absent,
+            }
         };
         Ok(Self {
             grammars,
@@ -227,6 +267,7 @@ impl Grammar {
                 false => Header::WithOptions { cookie: false },
             },
             digest,
+            json,
             self_contained: Vec::new(),
         })
     }
@@ -236,7 +277,7 @@ impl Grammar {
         let options = Options::builder()
             .preserve(Preserve::all() & !Preserve::LEXICAL_VALUES)
             .build()?;
-        Self::new(Rc::new(GrammarSet::schemaless()), options, false)
+        Self::new(Rc::new(GrammarSet::schemaless()), options, false, false)
     }
 
     /// `self.grammars` as the readers and writers want it.
@@ -268,6 +309,54 @@ impl Grammar {
             }
             Ok(())
         })
+    }
+
+    fn decode_into(&self, mut data: &[u8], sink: &mut impl EventSink) -> Ret<bool> {
+        // SAFETY: the reader is dropped here.
+        let g = unsafe { self.attached() };
+        let mut config = ReaderConfig::new(g);
+        if let Header::Bare { .. } = self.header {
+            config = config.options(self.options.clone());
+        }
+        let mut r: Reader<'static> = Reader::new(config)?;
+        let mut fragment = None;
+        loop {
+            let n = r.feed(data);
+            data = &data[n..];
+            if data.is_empty() {
+                r.end_input();
+            }
+            loop {
+                let step = r.next();
+                let end = matches!(step, Ok(Step::End));
+                let more = matches!(step, Ok(Step::NeedInput));
+                // The header is read before the first event. Check it before
+                // reporting an error a wrong grammar would cause.
+                let failed = match step {
+                    Ok(Step::Event(ev, _)) => sink.event(&ev).err(),
+                    Ok(_) => None,
+                    Err(e) => Some(e),
+                };
+                if fragment.is_none() {
+                    if let Some(options) = r.options() {
+                        self.check_id(options.schema_id())?;
+                        fragment = Some(options.fragment());
+                    }
+                }
+                if let Some(e) = failed {
+                    if self.digest.is_none() && e.kind() == ErrorKind::Schema {
+                        return Err(value_err("the EXI needs a Grammar with its schema"));
+                    }
+                    return Err(e.into());
+                }
+                if end {
+                    return Ok(fragment.unwrap_or(false));
+                }
+                if more {
+                    break;
+                }
+            }
+        }
     }
 
     fn decode(&self, mut data: &[u8]) -> Ret<(Document<'static>, bool)> {
@@ -323,6 +412,9 @@ impl Grammar {
         let SchemaId::Id(id) = id else {
             return Ok(());
         };
+        if self.json && &**id == exi::json::SCHEMA_ID {
+            return Ok(());
+        }
         match &self.digest {
             Some(d) if **d == **id => Ok(()),
             Some(_) => Err(value_err(format!(
@@ -371,13 +463,18 @@ pub(crate) fn flag(val: Option<&NodetreeVal>, what: &'static str) -> Ret<bool> {
 
 unsafe fn new(args: &[NodetreeVal]) -> Ret {
     let arg = |i: usize| args.get(i).filter(|a: &&NodetreeVal| !a.is_none());
+    let mut json = false;
     let set = match arg(0) {
         None => Rc::new(GrammarSet::schemaless()),
+        Some(a) if a.tag == NodetreeValTag::Str && a.as_utf8() == Some("json") => {
+            json = true;
+            Rc::new(exi::json::grammars())
+        }
         Some(a) if a.tag == NodetreeValTag::Bytes => {
             Rc::new(GrammarSet::from_exig(a.as_bytes().unwrap_or(&[]))?)
         }
         Some(a) => crate::Schema::grammar_set(a)?
-            .ok_or_else(|| type_err("Grammar() expects a Schema or .exig bytes"))?,
+            .ok_or_else(|| type_err("Grammar() expects a Schema, 'json', or .exig bytes"))?,
     };
     let coding = match arg(1) {
         None => Coding::BitPacked,
@@ -392,7 +489,10 @@ unsafe fn new(args: &[NodetreeVal]) -> Ret {
     if let Coding::PreCompression | Coding::Compression = coding {
         return Err(value_err("this build of nodetree has no compression"));
     }
-    let strict = flag(arg(2), "strict must be True or False")?;
+    let strict = match arg(2) {
+        None => json,
+        Some(_) => flag(arg(2), "strict must be True or False")?,
+    };
     if strict && !set.is_schema_informed() {
         return Err(value_err("strict needs a schema"));
     }
@@ -434,16 +534,20 @@ unsafe fn new(args: &[NodetreeVal]) -> Ret {
         .strict(strict)
         .preserve(preserve)
         .build()?;
-    let mut g = Box::new(Grammar::new(set, options, bare)?);
+    let mut g = Box::new(Grammar::new(set, options, bare, json)?);
     g.self_contained = self_contained;
     Ok(NodetreeVal::obj(Box::into_raw(g).cast(), &TYPE_DEF))
 }
 
 fn repr(g: &Grammar) -> Ret {
     let coding = coding_name(g);
-    let schema = match &g.digest {
-        Some(d) => d.get(..12).unwrap_or(d),
-        None => "schema-less",
+    let schema = if g.json {
+        "json"
+    } else {
+        match &g.digest {
+            Some(d) => d.get(..12).unwrap_or(d),
+            None => "schema-less",
+        }
     };
     let strict = if g.options.strict() { " strict" } else { "" };
     Ok(NodetreeVal::string(format!(
@@ -461,6 +565,14 @@ fn coding_name(g: &Grammar) -> &'static str {
 
 unsafe fn encode(g: &Grammar, args: &[NodetreeVal]) -> Ret {
     arity(args, 1, 1, "encode() takes 1 argument")?;
+    if g.json && args[0].tag == NodetreeValTag::Str {
+        let text = args[0]
+            .as_utf8()
+            .ok_or_else(|| value_err("JSON must be UTF-8"))?;
+        return g
+            .write(|sink| Ok(exi::json::encode_json(text, sink)?))
+            .map(NodetreeVal::bytes);
+    }
     if g.options.fragment() && matches!(args[0].tag, NodetreeValTag::Tuple | NodetreeValTag::List) {
         let parts = args[0].as_items().unwrap_or_default();
         return g
@@ -500,6 +612,52 @@ unsafe fn decode(g: &Grammar, args: &[NodetreeVal]) -> Ret {
     ))
 }
 
+unsafe fn from_json(g: &Grammar, args: &[NodetreeVal]) -> Ret {
+    arity(args, 1, 1, "from_json() takes 1 argument")?;
+    if !g.json {
+        return Err(value_err("from_json() needs Grammar('json')"));
+    }
+    if args[0].tag != NodetreeValTag::Str {
+        return Err(type_err("from_json() expects a str"));
+    }
+    let text = args[0]
+        .as_utf8()
+        .ok_or_else(|| value_err("JSON must be UTF-8"))?;
+    let mut builder = DocumentBuilder::new(strings()?);
+    exi::json::encode_json(text, &mut builder)?;
+    Ok(crate::Document::wrap(builder.finish()?))
+}
+
+unsafe fn to_json(g: &Grammar, args: &[NodetreeVal]) -> Ret {
+    arity(args, 1, 1, "to_json() takes 1 argument")?;
+    if !g.json {
+        return Err(value_err("to_json() needs Grammar('json')"));
+    }
+    struct SkipNs<'a>(&'a mut JsonWriter<Vec<u8>>);
+    impl EventSink for SkipNs<'_> {
+        fn event(&mut self, ev: &Event<'_>) -> exi::Result<()> {
+            if matches!(ev, Event::Namespace(_)) {
+                return Ok(());
+            }
+            self.0.event(ev)
+        }
+    }
+    let mut writer = JsonWriter::new(Vec::new());
+    if args[0].tag == NodetreeValTag::Bytes {
+        let data = args[0].as_bytes().unwrap_or(&[]);
+        g.decode_into(data, &mut writer)?;
+    } else {
+        let mut sink = SkipNs(&mut writer);
+        with_document(&args[0], |doc| {
+            doc.write(&mut sink)?;
+            Ok(())
+        })?;
+    }
+    String::from_utf8(writer.into_sink())
+        .map(NodetreeVal::string)
+        .map_err(|_| value_err("invalid UTF-8 in JSON output"))
+}
+
 fn to_bytes(g: &Grammar, args: &[NodetreeVal]) -> Ret {
     arity(args, 0, 0, "__bytes__() takes no arguments")?;
     if !g.set.is_schema_informed() {
@@ -530,6 +688,8 @@ callbacks! { Grammar;
     method bytes_cb = to_bytes;
     method decode_cb = decode;
     method encode_cb = encode;
+    method from_json_cb = from_json;
+    method to_json_cb = to_json;
     get coding_cb = coding;
     get digest_cb = digest;
 }
@@ -538,6 +698,8 @@ static METHODS: &[NodetreeMethodDef] = &[
     NodetreeMethodDef::new(b"__bytes__\0", BYTES_DOC, bytes_cb),
     NodetreeMethodDef::new(b"decode\0", DECODE_DOC, decode_cb),
     NodetreeMethodDef::new(b"encode\0", ENCODE_DOC, encode_cb),
+    NodetreeMethodDef::new(b"from_json\0", FROM_JSON_DOC, from_json_cb),
+    NodetreeMethodDef::new(b"to_json\0", TO_JSON_DOC, to_json_cb),
     NodetreeMethodDef::SENTINEL,
 ];
 
