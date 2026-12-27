@@ -24,7 +24,7 @@ original document. The spaces belong to the strings on either side of it.
 
 One Python module holds the tree (`Document`, `Element`, `Comment`,
 `ProcessingInstruction`) and the types used with it. XML, EXI, schemas and
-grammars come from the [exi Rust crate](https://github.com/arcriley/exi), XPath,
+grammars come from the [exi Rust crate](https://github.com/cor-dance/exi), XPath,
 XQuery and XSLT from [exege](https://crates.io/crates/exege), which runs on the
 same tree. CPython and MicroPython share the implementation.
 

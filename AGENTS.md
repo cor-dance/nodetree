@@ -67,7 +67,7 @@ when the next stanza ends halfway through a UTF-8 character?
 | `nodetree` | Python values, protocols, exceptions, docstrings and the lifetime of live node references |
 | C adapters | Translate between interpreter objects and the shared Rust descriptors |
 
-nodetree uses the [exi crate](https://github.com/arcriley/exi) directly from
+nodetree uses the [exi crate](https://github.com/cor-dance/exi) directly from
 Rust. Keep its Python SAX and DOM bindings independent. Avoid `nodetree.sax`,
 `nodetree.dom` and `nodetree.orm` submodules.
 
@@ -243,12 +243,12 @@ of these. Today's doctests and integration tests describe the existing API.
 
 ## Outside this repository
 
-The sibling [exi project](https://github.com/arcriley/exi) maintains its own
+The sibling [exi project](https://github.com/cor-dance/exi) maintains its own
 `AGENTS.md`, interoperability policy, fixtures and benchmarks. It handles
 XML, XSD, EXI and experimental EXI grammars (`.exig`). Grammars can come from
 schemas or be inferred from example documents.
 
-Arc calls EXI 1.0 Second Edition EXI 1.1. The [EXI 1.2 proposal](https://github.com/arcriley/exi/blob/main/EXIG.md)
+Arc calls EXI 1.0 Second Edition EXI 1.1. The [EXI 1.2 proposal](https://github.com/cor-dance/exi/blob/main/EXIG.md)
 aims to keep the 1.x wire format and use the SHA-256 digest of a compiled
 grammar in the header field called `schemaId`, renamed `grammar` in the
 proposal. Keep experimental terminology distinct from published standards.
